@@ -224,7 +224,7 @@ if [[ "$mode" == clean ]]; then
   supabase status --workdir "$stack" --output json > "$stack/status.json"
   node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" config
   source "$repo/supabase/tests/config_concurrency.sh"
-  supabase gen types --lang typescript --schema public --workdir "$stack" --network-id "$network" > "$stack/types.ts"
+  supabase gen types --lang typescript --schema public --workdir "$stack" > "$stack/types.ts"
   # Emit only the newly generated public type declarations, never row data.
   sed -n -E '/^      (report_templates|report_template_versions|report_config_versions|report_config_current|save_report_template|save_report_configuration): \{$/,/^      \}$/p' "$stack/types.ts" > "$stack/config.ts"
   test "$(grep -c '^      [a-z_]*: {' "$stack/config.ts")" = 6
