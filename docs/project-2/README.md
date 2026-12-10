@@ -1,6 +1,6 @@
 # ClientPulse AI 2.0 planning
 
-Phase 1A is a product discovery and requirements draft for team review. The original team continues the same product. The proposal extends weekly GitHub Projects reporting with client-specific configurations, evidence-backed claims, and a reusable reporting workflow.
+Phase 1A was technically accepted as a planning draft. Phase 1B proposes prioritization, measurement and a minimum demonstrable pilot for the same product and team. Product scope and release decisions remain subject to team review.
 
 ## Preserved Project 1 baseline
 
@@ -13,12 +13,17 @@ Phase 1A is a product discovery and requirements draft for team review. The orig
 | Status | Decision or work |
 | --- | --- |
 | Approved in Phases 0 and 0B | Use the verified Project 1 baseline, preserve its delivery record, and continue ClientPulse AI with the original team. |
-| Authorized for Phase 1A | Research the problem and alternatives, draft requirements in English, and submit the documentation for team review. |
+| Technically accepted in Phase 1A | The discovery and requirements draft forms the basis for Phase 1B. The [Phase 1A draft PR](https://github.com/cabrito33/ClientPulse-AI/pull/65) remains open for team review. |
+| Drafted in Phase 1B | Impact/Effort scores and MoSCoW for the 16 existing stories, conditional release gates, the AARRR framework, and an internal preliminary critique. |
 | Proposed for team approval | Serve GitHub Projects-based agencies with shared-board client filtering, versioned report settings, validated claim references, human approval, and a reusable Skill. |
-| Pending for Phases 1B and 1C | Detailed Impact/Effort Matrix, MoSCoW prioritization, AARRR framework, team responsibilities, role rotation, and operational backlog. The external Roast My Project challenge remains pending. |
-| Required before application implementation | Team approval of scope, architecture and UX design. The Phase 1A documents record requirements and working hypotheses. |
+| Pending | Team responsibilities, role rotation, the operational backlog, and the external Roast My Project challenge. Live pilot access and outcomes also remain unverified. |
+| Required before application implementation | Team approval of scope, architecture and UX design. Use the [conditional release gates](moscow-prioritization.md#conditional-release-gates) for live pilot decisions. |
 
 ## Documents
 
 - [Product requirements](prd.md)
 - [Market and problem research](market-and-problem-research.md)
+- [Impact/Effort Matrix](impact-effort-matrix.md)
+- [MoSCoW prioritization](moscow-prioritization.md)
+- [AARRR funnel](aarrr-funnel.md)
+- [Roast My Project · Internal preliminary critique](roast-my-project.md)

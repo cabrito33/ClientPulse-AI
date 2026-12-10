@@ -1,6 +1,6 @@
 # ClientPulse AI 2.0 product requirements
 
-**Status** · Phase 1A draft for team approval
+**Status** · Phase 1A technically accepted as a planning draft. Phase 1B prioritization and measurement proposals are pending team approval.
 
 **Baseline** · `7ca1a4ea37eb50bab40313d7bdb813da9d0e4b62`, [Project 1 release](https://github.com/cabrito33/ClientPulse-AI/releases/tag/v1.0-project-1)
 
@@ -47,6 +47,8 @@ The product should support a repeatable communication workflow from task selecti
 | Exclusions | Native apps, multiple additional project-management integrations, a billing platform, arbitrary template code, a general query language for filters, and unattended release of new evidence-backed drafts. |
 
 A delivery-only refresh would reduce operational risk but would leave the main product hypothesis untested. A portal-first redesign would expose new authorization and moderation decisions before the report itself has demonstrated value. The proposed pilot prioritizes the shared-board narrative workflow and adds the controls it needs. Available sprint capacity, participant access and infrastructure permissions remain to be confirmed. If capacity is tight, keep one selector type, one template family, one evidence review flow and weekly operation. Defer the secondary candidates before reducing tenant or delivery safeguards.
+
+Use the [Impact/Effort Matrix](impact-effort-matrix.md) for estimates and the [MoSCoW prioritization](moscow-prioritization.md) for the minimum demonstrable scope, dependency trade-offs and conditional live release gates. The [internal product critique](roast-my-project.md) records assumptions that may change the proposed scope.
 
 ## Functional requirements
 
@@ -221,7 +223,7 @@ A delivery-only refresh would reduce operational risk but would leave the main p
 
 Targets are draft decision thresholds for team review and initial measurement. Report numerator, denominator, cohort, window, and missing observations. A ratio with an empty denominator is unavailable. The existing [Project 1 results register](../RESULTADOS.md) contains historical measurement gaps.
 
-| Measure | Definition and collection | Proposed decision signal |
+| Client reporting measure | Definition and collection | Proposed decision signal |
 | --- | --- | --- |
 | Active preparation time | Active minutes per client and period from task selection through approval, including manual corrections. Measure first-time setup separately. Compare the same workflow against a saved GitHub view and manual update. Report wait time separately. | Repeat-cycle median below the manual baseline with no decline in factual accuracy or task coverage. Set a material improvement threshold after timing the baseline. |
 | Factual accuracy | Supported factual claims / assessed factual claims. Review against the permitted snapshot and record unsupported and unverifiable claims separately. Report on generated and approved revisions separately. | Working pilot target of at least 90% supported generated claims, with no known material unsupported claim left in an approved report. A correct reference alone earns no credit. |
@@ -229,7 +231,19 @@ Targets are draft decision thresholds for team review and initial measurement. R
 | Activation and retention | Activation is the first approved evidenced report among cohort clients that began setup. Retention is an approved report in the next eligible weekly window among activated pilot clients. Track distinct client cohorts and document skipped windows. | Observe both events across the first two eligible cycles. A small pilot supports qualitative findings, with percentage targets deferred. |
 | Delivery and feedback | Record logical delivery, provider acceptance, known delivery or rejection, duplicate sends and recipient feedback separately. Collect a concrete usefulness or missing-information example per cycle where available. | Zero duplicate sends in concurrency and retry fixtures. A live result requires evidence for each approved send and explicit treatment of unknown outcomes. |
 
-Candidate events are `setup_started`, `configuration_saved`, `draft_generated`, `draft_approved`, `delivery_outcome_recorded` and `pilot_feedback_recorded`. Use stable internal IDs, timestamps and status codes, with no raw prompts, report text, task descriptions, recipient addresses or tokens in analytics. Detailed AARRR definitions, including acquisition, referral and revenue applicability, belong to subsequent planning.
+## AARRR product funnel
+
+The [detailed AARRR funnel](aarrr-funnel.md) defines cohort rules, collection, status, validation, and minimal event payloads. Product adoption is measured per agency, with qualified sessions as the pre-signup acquisition unit. The client-level pilot measures above remain separate. The proposed events are planning contracts and actual Phase 1B funnel outcomes are unmeasured.
+
+| Stage | Metric and unit | Proposed window and decision signal |
+| --- | --- | --- |
+| [Acquisition](aarrr-funnel.md#acquisition) | Count qualified landing sessions by recruitment channel. Signup conversion is qualifying sessions credited with a new agency signup divided by qualifying sessions. | Weekly session cohorts and seven-day signup attribution. Set targets after observing a baseline and verifying attribution coverage. |
+| [Activation](aarrr-funnel.md#activation) | Agencies completing setup, generating a first draft, or approving a first evidence-backed revision, each divided by enrolled agencies that began setup. | 14 days from setup start. Report the three milestones separately. |
+| [Retention](aarrr-funnel.md#retention) | Activated agencies with an approved evidenced report for their activation client in its next eligible weekly window divided by activated agencies whose relevant follow-up window and review grace period have closed. | Next eligible weekly window with a proposed seven-day review grace period. Observe both windows before setting a percentage target. |
+| [Referral](aarrr-funnel.md#referral) | Eligible invitations accepted by a distinct agency divided by issued eligible invitations, conditional on an approved referral mechanism. | Proposed 30 days from issuance. Referral conversion is unavailable until a mechanism exists. |
+| [Revenue](aarrr-funnel.md#revenue) | Sampled agencies stating willingness to pay divided by sampled agencies answering the same pricing scenario. Realized revenue is unmeasured and not applicable to this pilot. | One response per agency and scenario in an approved research round. Record missing responses and sample limitations. |
+
+Use stable opaque identifiers, timestamps and allowlisted status codes. Keep raw task descriptions, report text, PATs, emails, portal tokens and other unnecessary personal data out of analytics. Trial with fixtures before any approved collection from pilot participants.
 
 ## Risks, dependencies and decisions for review
 
@@ -240,12 +254,13 @@ Candidate events are `setup_started`, `configuration_saved`, `draft_generated`, 
 | Evidence and approval | Valid references can support incorrect summaries. Review precision can increase effort and evidence can contain sensitive data. | Approve the claim rubric, evidence retention, permitted client projection and revised-draft approval rule. |
 | Compatibility and operations | Existing reports and clients lack version metadata. Sender, scheduler and token boundaries have known limitations. | Agree enrollment and compatibility strategy, the retry/resend policy, legacy tracking disposition and the authorized environment or recipients. |
 | Secondary capabilities | Portal writes, flexible cadence and account email each add dependencies and validation work. | Decide which secondary item, if any, enters the pilot. Review identity and data handling before permitting writes. |
-| Academic and design workflow | Impact/Effort, MoSCoW, AARRR, team roles, formal rotation, the operational backlog and external critique are pending. UX design is also pending. | Continue discovery in Phases 1B and 1C. Review flows, states and architectural decisions before implementation, and track individual ownership and review in small PRs. |
+| Academic and design workflow | Phase 1B prioritization, AARRR and the internal critique are drafted. Team roles, formal rotation, the operational backlog, external critique and UX design are pending. | Review Phase 1B decisions with the team. Review flows, states and architectural decisions before implementation, and track individual ownership and review in small PRs. |
 
-Phase 1A provides a requirements draft and research record. It contains no implemented features, user outcome measurements, completed UX design, externally completed challenge, or Scrum ceremony evidence.
+Phases 1A and 1B provide planning evidence. Application implementation, user outcome measurement, UX design, the external challenge and Scrum ceremony evidence remain outside these artifacts.
 
 ## Change log
 
 | Version | Date | Change |
 | --- | --- | --- |
 | 0.1 | 2026-12-10 | Initial Phase 1A draft. Recorded the preserved baseline, reviewed alternatives, recommended a core pilot and identified approval decisions. |
+| 0.2 | 2026-12-10 | Phase 1B. Added AARRR definitions to the PRD and linked the proposed prioritization, minimum scope, release gates and critique. Preserved all story text and acceptance criteria. |
