@@ -1,6 +1,6 @@
 # ClientPulse AI 2.0 planning
 
-Phases 1A and 1B were technically accepted as planning drafts. Phase 1C proposes the backlog, responsibility areas, sprint allocation and validation strategy for the same product and team. Product scope, capacity, ownership and release decisions remain subject to team review.
+Phases 1A, 1B and 1C were technically accepted as planning drafts. Phase 1D proposes the technical architecture, data and API contracts, UX, threat model and sequencing for the same product and team. Product scope, capacity, ownership and release decisions remain subject to human review.
 
 ## Preserved Project 1 baseline
 
@@ -15,7 +15,8 @@ Phases 1A and 1B were technically accepted as planning drafts. Phase 1C proposes
 | Approved in Phases 0 and 0B | Use the verified Project 1 baseline, preserve its delivery record, and continue ClientPulse AI with the original team. |
 | Technically accepted in Phase 1A | The discovery and requirements draft forms the basis for Phase 1B. The [Phase 1A draft PR](https://github.com/cabrito33/ClientPulse-AI/pull/65) remains open for team review. |
 | Technically accepted in Phase 1B | Impact/Effort scores and MoSCoW for the 16 existing stories, conditional release gates, the AARRR framework, and an internal preliminary critique. The [Phase 1B draft PR](https://github.com/cabrito33/ClientPulse-AI/pull/66) remains open for team review. |
-| Drafted in Phase 1C | Operational backlog, responsibility areas, sprint plan, validation strategy and proposed integration order for the stacked PRs. |
+| Technically accepted in Phase 1C | Operational backlog, responsibility areas, sprint plan and validation strategy. [Phase 1C draft PR](https://github.com/cabrito33/ClientPulse-AI/pull/67) remains open. |
+| Drafted in Phase 1D | Source audit, incremental technical design, desktop and mobile wireframes, threat model, architecture decisions and delivery feasibility proposals. |
 | Proposed for team approval | Serve GitHub Projects-based agencies with shared-board client filtering, versioned report settings, validated claim references, human approval, and a reusable Skill. |
 | Pending | Confirmation of the provisional deadline, team capacity, individual ownership and role rotation. The external Roast My Project challenge and live pilot access and outcomes remain outstanding. |
 | Required before application implementation | Team approval of scope, architecture and UX design. Use the [conditional release gates](moscow-prioritization.md#conditional-release-gates) for live pilot decisions. |
@@ -32,3 +33,9 @@ Phases 1A and 1B were technically accepted as planning drafts. Phase 1C proposes
 - [Team responsibilities](team-responsibilities.md)
 - [Sprint plan and stacked PR workflow](sprint-plan.md)
 - [Validation strategy](validation-strategy.md)
+- [Technical architecture design](architecture-design.md)
+- [Data model design](data-model-design.md)
+- [API contracts design](api-contracts-design.md)
+- [UX design and wireframes](ux-design.md)
+- [Threat model](threat-model.md)
+- [Architecture decisions and traceability](architecture-decisions.md)
