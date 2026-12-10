@@ -226,8 +226,23 @@ if [[ "$mode" == clean ]]; then
   source "$repo/supabase/tests/config_concurrency.sh"
   supabase gen types --lang typescript --schema public --workdir "$stack" > "$stack/types.ts"
   # Emit only the newly generated public type declarations, never row data.
-  sed -n -E '/^      (report_templates|report_template_versions|report_config_versions|report_config_current|save_report_template|save_report_configuration): \{$/,/^      \}$/p' "$stack/types.ts" > "$stack/config.ts"
-  test "$(grep -c '^      [a-z_]*: {' "$stack/config.ts")" = 6
-  sed 's/^/DP01_TYPE /' "$stack/config.ts"
+  node - "$stack/types.ts" <<'JS'
+const source = require("node:fs").readFileSync(process.argv[2], "utf8");
+for (const name of ["report_templates", "report_template_versions", "report_config_versions",
+                    "report_config_current", "save_report_template", "save_report_configuration"]) {
+  const match = new RegExp('(?:^|[\\s{;,])["\']?'+name+'["\']?\\s*:\\s*\\{').exec(source);
+  if (!match) throw new Error("Missing declaration for " + name);
+  const start = match.index + match[0].length - 1;
+  let depth = 1, end = start + 1;
+  while (depth && end < source.length) {
+    const char = source[end++];
+    if (char === "{") depth++;
+    if (char === "}") depth--;
+  }
+  if (depth) throw new Error("Incomplete declaration for " + name);
+  const declaration = name + ": " + source.slice(start, end);
+  for (const line of declaration.split("\n")) console.log("DP01_TYPE " + line);
+}
+JS
 fi
 check_scheduler
