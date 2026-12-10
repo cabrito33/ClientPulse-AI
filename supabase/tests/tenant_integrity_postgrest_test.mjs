@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+
+const config = JSON.parse(await readFile(process.argv[2], "utf8"));
+const api = new URL(config.API_URL);
+assert.equal(api.origin, "http://127.0.0.1:54321");
+assert.equal(api.href, "http://127.0.0.1:54321/");
+const anonKey = config.ANON_KEY;
+const adminKey = config.SERVICE_ROLE_KEY;
+if (!anonKey || !adminKey) throw new Error("Missing disposable local stack keys");
+
+async function request(path, { method = "GET", token = anonKey, key = anonKey, body, accept, prefer } = {}) {
+  const url = new URL(path, api);
+  assert.equal(url.origin, api.origin);
+  const headers = { apikey: key, Authorization: "Bearer " + token };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (accept) headers.Accept = accept;
+  if (prefer) headers.Prefer = prefer;
+  const response = await fetch(url, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(10000),
+  });
+  const payload = await response.text();
+  return { status: response.status, ok: response.ok, data: payload ? JSON.parse(payload) : null };
+}
+
+function expectOk(label, response) {
+  if (!response.ok) {
+    throw new Error(label + ": HTTP " + response.status + " (" + (response.data?.code ?? "no error code") + ")");
+  }
+  return response.data;
+}
+
+async function authFixture() {
+  const email = randomUUID() + "@example.test";
+  const password = randomUUID() + "!Aa1";
+  // An admin creates an already-confirmed local identity. No verification mail is needed.
+  const user = expectOk("Create synthetic Auth user", await request("/auth/v1/admin/users", {
+    method: "POST",
+    key: adminKey,
+    token: adminKey,
+    body: { email, password, email_confirm: true },
+  }));
+  const session = expectOk("Real password sign-in", await request("/auth/v1/token?grant_type=password", {
+    method: "POST",
+    body: { email, password },
+  }));
+  assert.equal(session.user.id, user.id);
+  if (!session.access_token) throw new Error("Local Auth did not issue a user access token");
+  return session.access_token;
+}
+
+async function insert(table, token, body) {
+  const rows = expectOk("Insert into " + table, await request("/rest/v1/" + table, {
+    method: "POST",
+    token,
+    prefer: "return=representation",
+    body,
+  }));
+  assert.equal(rows.length, 1);
+  return rows[0];
+}
+
+async function rpc(name, body) {
+  return expectOk(name, await request("/rest/v1/rpc/" + name, { method: "POST", body }));
+}
+
+async function validate() {
+  const source = await readFile(new URL("../functions/approve-and-send/index.ts", import.meta.url), "utf8");
+  const projection = source.match(/\.from\('reports'\)\s*\.select\(`([\s\S]*?)`\)/)?.[1];
+  if (!projection) throw new Error("Missing approval handler report projection");
+
+  const owner = await authFixture();
+  const outsider = await authFixture();
+  console.log("PASS: real GoTrue password sign-in with two synthetic identities");
+
+  let agencies;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    agencies = await request("/rest/v1/agencies?select=id", { token: owner });
+    if (agencies.data?.code !== "PGRST205") break;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  const ownerAgencies = expectOk("Owner agencies", agencies);
+  const outsiderAgencies = expectOk("Other agency", await request("/rest/v1/agencies?select=id", { token: outsider }));
+  assert.equal(ownerAgencies.length, 1);
+  assert.equal(outsiderAgencies.length, 1);
+  const agencyId = ownerAgencies[0].id;
+  assert.notEqual(agencyId, outsiderAgencies[0].id);
+
+  const client = await insert("clients", owner, {
+    agency_id: agencyId,
+    name: "Synthetic approved client",
+    email: "approved-client@example.test",
+    github_project_id: "fixture-board",
+    github_project_owner: "fixture-owner",
+    github_project_title: "Synthetic board",
+  });
+  const sibling = await insert("clients", owner, {
+    agency_id: agencyId,
+    name: "Synthetic sibling",
+    email: "sibling@example.test",
+    github_project_id: "fixture-board",
+    github_project_owner: "fixture-owner",
+  });
+  const report = await insert("reports", owner, {
+    agency_id: agencyId,
+    client_id: client.id,
+    status: "sent",
+    period_start: "2026-11-09",
+    period_end: "2026-11-15",
+    summary_done: "Published synthetic content",
+    summary_blockers: "None",
+    summary_next_steps: "Continue",
+    raw_github_data: { marker: "private-fixture-input" },
+    sent_at: new Date().toISOString(),
+  });
+  await insert("reports", owner, {
+    agency_id: agencyId,
+    client_id: client.id,
+    status: "draft",
+    period_start: "2026-11-16",
+    period_end: "2026-11-22",
+    summary_done: "Private synthetic draft",
+    summary_blockers: "None",
+    summary_next_steps: "Continue",
+  });
+  const expiresAt = new Date(Date.now() + 3600000).toISOString();
+  const portal = await insert("portal_tokens", owner, {
+    agency_id: agencyId, client_id: client.id, token: client.portal_token, expires_at: expiresAt,
+  });
+  const siblingPortal = await insert("portal_tokens", owner, {
+    agency_id: agencyId, client_id: sibling.id, token: sibling.portal_token, expires_at: expiresAt,
+  });
+
+  const route = "/rest/v1/reports?" + new URLSearchParams({ select: projection, id: "eq." + report.id });
+  const single = "application/vnd.pgrst.object+json";
+  const approvalRead = expectOk("Exact approval embed", await request(route, { token: owner, accept: single }));
+  assert.equal(approvalRead.id, report.id);
+  assert.equal(approvalRead.agency_id, agencyId);
+  assert.equal(approvalRead.client_id, client.id);
+  assert.deepEqual(Object.keys(approvalRead).sort(), [
+    "id", "agency_id", "client_id", "status", "period_start", "period_end",
+    "summary_done", "summary_blockers", "summary_next_steps", "original_summary",
+    "created_at", "review_opened_at", "clients",
+  ].sort());
+
+  const associated = Array.isArray(approvalRead.clients) ? approvalRead.clients[0] : approvalRead.clients;
+  if (Array.isArray(approvalRead.clients)) assert.equal(approvalRead.clients.length, 1);
+  assert.deepEqual(associated, {
+    id: client.id,
+    name: client.name,
+    email: client.email,
+    company_name: client.company_name,
+    language: client.language,
+    portal_token: client.portal_token,
+    github_project_title: client.github_project_title,
+  });
+  console.log("PASS: exact approve-and-send projection resolves the correct client without FK ambiguity");
+
+  assert.deepEqual(expectOk("Cross-agency report query", await request(route, { token: outsider })), []);
+  const blocked = await request(route, { token: outsider, accept: single });
+  assert.equal(blocked.status, 406);
+  assert.equal(blocked.data?.code, "PGRST116");
+  assert.equal(blocked.data?.clients, undefined);
+  const anonymous = await request(route, { accept: single });
+  assert.equal(anonymous.ok, false);
+  console.log("PASS: other agency and anon cannot read the report or embedded client");
+
+  assert.equal(await rpc("check_portal_token_status", { p_token: portal.token }), "valid");
+  const portalData = await rpc("get_portal_data_by_token", { p_token: portal.token });
+  assert.equal(portalData.client.id, client.id);
+  assert.deepEqual(portalData.reports.map(item => item.id), [report.id]);
+  assert.equal(portalData.reports[0].summary_done, "Published synthetic content");
+  assert.equal(portalData.reports[0].raw_github_data, undefined);
+  assert.equal(portalData.client.portal_token, undefined);
+  assert.equal(JSON.stringify(portalData).includes("private-fixture-input"), false);
+  assert.equal(JSON.stringify(portalData).includes(sibling.email), false);
+  assert.equal(await rpc("get_portal_data_by_token", { p_token: randomUUID() }), null);
+  assert.equal(await rpc("record_portal_report_open", { p_token: siblingPortal.token, p_report_id: report.id }), null);
+  assert.equal(typeof (await rpc("record_portal_report_open", { p_token: portal.token, p_report_id: report.id })).opened_at, "string");
+  console.log("PASS: anonymous authorized portal RPCs retain client scope and the published projection");
+}
+
+try {
+  await validate();
+} catch (error) {
+  // Assertion diffs may contain throwaway portal keys. Emit their location only.
+  console.error(error.code === "ERR_ASSERTION"
+    ? error.stack.split("\n").find(line => line.includes(" at validate"))
+    : error.message);
+  process.exitCode = 1;
+}
