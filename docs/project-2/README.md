@@ -40,3 +40,4 @@ Phases 1A, 1B and 1C were technically accepted as planning drafts. Phase 1D prop
 - [Threat model](threat-model.md)
 - [Architecture decisions and traceability](architecture-decisions.md)
 - [Phase 2A tenant integrity implementation and validation](tenant-integrity-implementation.md)
+- [Phase 2B.1 versioned configuration foundation](versioned-configurations.md)
