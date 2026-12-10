@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+mode=${1:-}
+case "$mode" in
+  clean|upgrade-clean|upgrade-dirty) ;;
+  *) echo "Use clean, upgrade-clean or upgrade-dirty." >&2; exit 2 ;;
+esac
+if [[ $(uname -s) != Linux ]]; then
+  echo "This runner requires a disposable Linux host with local Docker." >&2
+  exit 2
+fi
+
+repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
+stack=$(mktemp -d)
+project="cp2av-${stack##*.}"
+network="${project}-validation"
+database="supabase_db_${project}"
+bridge=
+egress_rule=()
+cleanup() {
+  supabase stop --workdir "$stack" --no-backup >/dev/null 2>&1 || true
+  docker network rm "$network" >/dev/null 2>&1 || true
+  if [[ "${#egress_rule[@]}" -ne 0 ]]; then
+    sudo iptables -w -D DOCKER-USER "${egress_rule[@]}" >/dev/null 2>&1 || true
+  fi
+  rm -rf -- "$stack"
+}
+trap cleanup EXIT
+
+# Copy no linked state, project seed, Edge Functions, external SMTP or provider keys.
+unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_SERVICES_HOSTNAME
+unset DOCKER_CONTEXT
+export DOCKER_HOST=unix:///var/run/docker.sock
+mkdir -p "$stack/supabase/migrations"
+cat > "$stack/supabase/config.toml" <<CONFIG
+project_id = "$project"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+
+[db]
+port = 54322
+major_version = 17
+
+[db.seed]
+enabled = false
+
+[auth]
+enabled = true
+site_url = "http://127.0.0.1:3000"
+
+[auth.email]
+enable_confirmations = false
+
+[realtime]
+enabled = false
+[studio]
+enabled = false
+[local_smtp]
+enabled = false
+[storage]
+enabled = false
+[edge_runtime]
+enabled = false
+[analytics]
+enabled = false
+CONFIG
+
+supabase --version
+docker version --format '{{.Server.Version}}'
+# The CLI must reach the published loopback ports. Docker's --internal bridge
+# does not publish them. Block new forwarded connections leaving this bridge
+# before creating any containers, while preserving replies to host requests.
+bridge="brcp2av${project: -7}"
+docker network create --ipv6=false \
+  --opt com.docker.network.bridge.name="$bridge" \
+  --opt com.docker.network.bridge.host_binding_ipv4=127.0.0.1 "$network" >/dev/null
+test "$(docker network inspect --format '{{.EnableIPv6}}' "$network")" = false
+egress_rule=(-i "$bridge" ! -o "$bridge" -m conntrack --ctstate NEW -j REJECT)
+sudo iptables -w -I DOCKER-USER 1 "${egress_rule[@]}"
+sudo iptables -w -C DOCKER-USER "${egress_rule[@]}"
+if ! supabase start --workdir "$stack" --network-id "$network" >"$stack/start.log" 2>&1; then
+  echo "Local Supabase startup failed. Last CLI diagnostics:" >&2
+  tail -n 30 "$stack/start.log" >&2
+  exit 1
+fi
+for container in "$database" "supabase_auth_$project" "supabase_rest_$project" "supabase_kong_$project"; do
+  test "$(docker inspect --format '{{range $name, $value := .NetworkSettings.Networks}}{{$name}}{{end}}' "$container")" = "$network"
+  docker inspect --format '{{.Name}} {{.Config.Image}}' "$container"
+done
+
+db_sql() {
+  docker exec -i "$database" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres "$@"' sh "$@"
+}
+
+check_scheduler() {
+  db_sql <<'SQL'
+DO $check$
+BEGIN
+    IF to_regclass('cron.job') IS NOT NULL THEN
+        IF EXISTS (SELECT 1 FROM cron.job WHERE active) THEN
+            RAISE EXCEPTION 'Active scheduler job in disposable stack';
+        END IF;
+    END IF;
+    IF to_regclass('net.http_request_queue') IS NOT NULL THEN
+        IF EXISTS (SELECT 1 FROM net.http_request_queue) THEN
+            RAISE EXCEPTION 'Unexpected outbound HTTP request in disposable stack';
+        END IF;
+    END IF;
+END
+$check$;
+SQL
+}
+
+check_scheduler
+mapfile -t migrations < <(find "$repo/supabase/migrations" -maxdepth 1 -name '*.sql' | LC_ALL=C sort)
+test "${#migrations[@]}" -eq 16
+final="${migrations[15]}"
+test "$(basename "$final")" = 20261210160004_enforce_tenant_reference_integrity.sql
+for migration in "${migrations[@]}"; do
+  if [[ "$mode" != clean && "$migration" == "$final" ]]; then break; fi
+  echo "Applying $(basename "$migration")"
+  db_sql < "$migration"
+done
+check_scheduler
+
+db_sql <<'SQL'
+DO $check$
+BEGIN
+    IF current_setting('server_version_num')::integer / 10000 <> 17 THEN
+        RAISE EXCEPTION 'Expected PostgreSQL 17';
+    END IF;
+    IF (SELECT count(*) FROM pg_extension WHERE extname IN ('pg_net', 'pg_cron')) <> 2 THEN
+        RAISE EXCEPTION 'Expected pg_net and pg_cron';
+    END IF;
+END
+$check$;
+SHOW server_version;
+SELECT extname, extversion FROM pg_extension WHERE extname IN ('pg_net', 'pg_cron') ORDER BY extname;
+SQL
+
+if [[ "$mode" != clean ]]; then
+  if [[ "$mode" == upgrade-dirty ]]; then
+    { echo "SET clientpulse.synthetic_dirty_upgrade = 'on';"; cat "$repo/supabase/tests/fixtures/tenant_integrity_upgrade.sql"; } | db_sql
+  else
+    db_sql < "$repo/supabase/tests/fixtures/tenant_integrity_upgrade.sql"
+  fi
+
+  snapshot_data() {
+    for table in auth.users public.agencies public.profiles public.github_integrations public.clients public.reports public.report_tasks public.portal_tokens public.delivery_logs public.sprint_metrics public.audit_logs; do
+      db_sql -Atc "SELECT '$table', to_jsonb(t) FROM $table t ORDER BY t.id;"
+    done
+  }
+  snapshot_schema() {
+    db_sql -At <<'SQL'
+SELECT conrelid::regclass, conname, convalidated, pg_get_constraintdef(oid)
+FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1, 2;
+SELECT tablename, indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1, 2;
+SELECT relname, relacl FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY 1;
+SQL
+  }
+  snapshot_data > "$stack/data-before"
+  snapshot_schema > "$stack/schema-before"
+  echo "Applying $(basename "$final") to $mode fixture"
+  if [[ "$mode" == upgrade-dirty ]]; then
+    if db_sql -v VERBOSITY=verbose < "$final" > "$stack/upgrade.log" 2>&1; then
+      echo "Dirty upgrade unexpectedly succeeded" >&2
+      exit 1
+    fi
+    grep -E 'ERROR:.*23503:.*report_tasks_report_client_fkey' "$stack/upgrade.log"
+    snapshot_schema > "$stack/schema-after"
+    cmp "$stack/schema-before" "$stack/schema-after"
+    echo "PASS: dirty upgrade SQLSTATE 23503 and complete schema rollback"
+  else
+    db_sql < "$final"
+  fi
+  snapshot_data > "$stack/data-after"
+  cmp "$stack/data-before" "$stack/data-after"
+  echo "PASS: unchanged historical snapshots for all eleven tables"
+fi
+
+if [[ "$mode" != upgrade-dirty ]]; then
+  db_sql <<'SQL'
+DO $check$
+BEGIN
+    IF (
+        SELECT count(*)
+        FROM pg_index i
+        JOIN pg_class idx ON idx.oid = i.indexrelid
+        JOIN pg_class tab ON tab.oid = i.indrelid
+        WHERE tab.relnamespace = 'public'::regnamespace AND i.indisunique AND i.indisvalid
+          AND ((tab.relname = 'clients' AND idx.relname = 'clients_id_agency_key'
+                AND pg_get_indexdef(i.indexrelid, 1, true) = 'id'
+                AND pg_get_indexdef(i.indexrelid, 2, true) = 'agency_id')
+            OR (tab.relname = 'reports' AND idx.relname = 'reports_id_client_key'
+                AND pg_get_indexdef(i.indexrelid, 1, true) = 'id'
+                AND pg_get_indexdef(i.indexrelid, 2, true) = 'client_id'))
+    ) <> 2 THEN
+        RAISE EXCEPTION 'Expected both valid composite unique indexes';
+    END IF;
+    RAISE NOTICE 'PASS: both composite unique indexes are valid';
+END
+$check$;
+SQL
+  for suite in rls_isolation_test.sql tenant_integrity_test.sql tenant_integrity_update_test.sql; do
+    echo "Executing $suite"
+    db_sql < "$repo/supabase/tests/$suite"
+  done
+fi
+
+if [[ "$mode" == clean ]]; then
+  db_sql -c "NOTIFY pgrst, 'reload schema';"
+  # Status contains throwaway keys. Keep it private and out of logs/artifacts.
+  supabase status --workdir "$stack" --output json > "$stack/status.json"
+  node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json"
+fi
+check_scheduler

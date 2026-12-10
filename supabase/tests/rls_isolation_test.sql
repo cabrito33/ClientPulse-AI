@@ -424,26 +424,17 @@ BEGIN
     END IF;
 
     -- =========================================================================
-    -- TEARDOWN: Reverter ao role de superuser e limpar dados de teste
+    -- TEARDOWN: Reverter ao role de superuser. O ROLLBACK remove toda a fixture.
     -- =========================================================================
     RAISE NOTICE '';
-    RAISE NOTICE '[TEARDOWN] A limpar dados de teste...';
-
     RESET ROLE;
-
-    -- Remover utilizadores e dados de teste (ON DELETE CASCADE limpa agencies, profiles, clients, reports)
-    DELETE FROM public.agencies WHERE user_id IN (v_user_a, v_user_b);
-    DELETE FROM auth.users WHERE id IN (v_user_a, v_user_b);
-
-    RAISE NOTICE '[TEARDOWN] Dados removidos.';
+    RAISE NOTICE '[TEARDOWN] A fixture será revertida com ROLLBACK.';
     RAISE NOTICE '';
     RAISE NOTICE '=== TODOS OS TESTES RLS PASSARAM ✅ ===';
 
 EXCEPTION WHEN OTHERS THEN
     -- Garantir que o role é sempre reposto mesmo em caso de erro
     RESET ROLE;
-    DELETE FROM public.agencies WHERE user_id IN (v_user_a, v_user_b);
-    DELETE FROM auth.users WHERE id IN (v_user_a, v_user_b);
-    RAISE EXCEPTION 'TESTE FALHOU: %', SQLERRM;
+    RAISE;
 END $$;
 ROLLBACK;
