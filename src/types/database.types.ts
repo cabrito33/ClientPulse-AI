@@ -268,6 +268,12 @@ export interface Database {
             referencedRelation: "agencies";
             referencedColumns: ["id"];
           },
+          {
+            foreignKeyName: "reports_client_agency_fkey";
+            columns: ["client_id", "agency_id"];
+            referencedRelation: "clients";
+            referencedColumns: ["id", "agency_id"];
+          },
         ];
       };
 
@@ -307,16 +313,16 @@ export interface Database {
         };
         Relationships: [
           {
-            foreignKeyName: "sprint_metrics_client_id_fkey";
-            columns: ["client_id"];
-            referencedRelation: "clients";
-            referencedColumns: ["id"];
-          },
-          {
             foreignKeyName: "sprint_metrics_agency_id_fkey";
             columns: ["agency_id"];
             referencedRelation: "agencies";
             referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "sprint_metrics_client_agency_fkey";
+            columns: ["client_id", "agency_id"];
+            referencedRelation: "clients";
+            referencedColumns: ["id", "agency_id"];
           },
         ];
       };
@@ -354,16 +360,16 @@ export interface Database {
         };
         Relationships: [
           {
-            foreignKeyName: "portal_tokens_client_id_fkey";
-            columns: ["client_id"];
-            referencedRelation: "clients";
-            referencedColumns: ["id"];
-          },
-          {
             foreignKeyName: "portal_tokens_agency_id_fkey";
             columns: ["agency_id"];
             referencedRelation: "agencies";
             referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "portal_tokens_client_agency_fkey";
+            columns: ["client_id", "agency_id"];
+            referencedRelation: "clients";
+            referencedColumns: ["id", "agency_id"];
           },
         ];
       };
@@ -407,22 +413,22 @@ export interface Database {
         };
         Relationships: [
           {
-            foreignKeyName: "delivery_logs_report_id_fkey";
-            columns: ["report_id"];
-            referencedRelation: "reports";
-            referencedColumns: ["id"];
-          },
-          {
-            foreignKeyName: "delivery_logs_client_id_fkey";
-            columns: ["client_id"];
-            referencedRelation: "clients";
-            referencedColumns: ["id"];
-          },
-          {
             foreignKeyName: "delivery_logs_agency_id_fkey";
             columns: ["agency_id"];
             referencedRelation: "agencies";
             referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "delivery_logs_client_agency_fkey";
+            columns: ["client_id", "agency_id"];
+            referencedRelation: "clients";
+            referencedColumns: ["id", "agency_id"];
+          },
+          {
+            foreignKeyName: "delivery_logs_report_client_fkey";
+            columns: ["report_id", "client_id"];
+            referencedRelation: "reports";
+            referencedColumns: ["id", "client_id"];
           },
         ];
       };
@@ -466,16 +472,16 @@ export interface Database {
         };
         Relationships: [
           {
-            foreignKeyName: "report_tasks_report_id_fkey";
-            columns: ["report_id"];
-            referencedRelation: "reports";
-            referencedColumns: ["id"];
-          },
-          {
             foreignKeyName: "report_tasks_client_id_fkey";
             columns: ["client_id"];
             referencedRelation: "clients";
             referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "report_tasks_report_client_fkey";
+            columns: ["report_id", "client_id"];
+            referencedRelation: "reports";
+            referencedColumns: ["id", "client_id"];
           },
         ];
       };
