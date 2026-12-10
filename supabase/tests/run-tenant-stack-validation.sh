@@ -15,11 +15,16 @@ fi
 repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 stack=$(mktemp -d)
 project="cp2av-${stack##*.}"
-network="${project}-internal"
+network="${project}-validation"
 database="supabase_db_${project}"
+bridge=
+egress_rule=()
 cleanup() {
   supabase stop --workdir "$stack" --no-backup >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
+  if [[ "${#egress_rule[@]}" -ne 0 ]]; then
+    sudo iptables -w -D DOCKER-USER "${egress_rule[@]}" >/dev/null 2>&1 || true
+  fi
   rm -rf -- "$stack"
 }
 trap cleanup EXIT
@@ -68,8 +73,17 @@ CONFIG
 
 supabase --version
 docker version --format '{{.Server.Version}}'
-docker network create --internal --opt com.docker.network.bridge.host_binding_ipv4=127.0.0.1 "$network" >/dev/null
-test "$(docker network inspect --format '{{.Internal}}' "$network")" = true
+# The CLI must reach the published loopback ports. Docker's --internal bridge
+# does not publish them. Block new forwarded connections leaving this bridge
+# before creating any containers, while preserving replies to host requests.
+bridge="brcp2av${project: -7}"
+docker network create --ipv6=false \
+  --opt com.docker.network.bridge.name="$bridge" \
+  --opt com.docker.network.bridge.host_binding_ipv4=127.0.0.1 "$network" >/dev/null
+test "$(docker network inspect --format '{{.EnableIPv6}}' "$network")" = false
+egress_rule=(-i "$bridge" ! -o "$bridge" -m conntrack --ctstate NEW -j REJECT)
+sudo iptables -w -I DOCKER-USER 1 "${egress_rule[@]}"
+sudo iptables -w -C DOCKER-USER "${egress_rule[@]}"
 if ! supabase start --workdir "$stack" --network-id "$network" >"$stack/start.log" 2>&1; then
   echo "Local Supabase startup failed. Last CLI diagnostics:" >&2
   tail -n 30 "$stack/start.log" >&2
@@ -138,8 +152,8 @@ if [[ "$mode" != clean ]]; then
   fi
 
   snapshot_data() {
-    for table in clients reports report_tasks portal_tokens delivery_logs sprint_metrics audit_logs; do
-      db_sql -Atc "SELECT to_jsonb(t) FROM public.$table t ORDER BY t.id;"
+    for table in auth.users public.agencies public.profiles public.github_integrations public.clients public.reports public.report_tasks public.portal_tokens public.delivery_logs public.sprint_metrics public.audit_logs; do
+      db_sql -Atc "SELECT '$table', to_jsonb(t) FROM $table t ORDER BY t.id;"
     done
   }
   snapshot_schema() {
@@ -167,7 +181,7 @@ SQL
   fi
   snapshot_data > "$stack/data-after"
   cmp "$stack/data-before" "$stack/data-after"
-  echo "PASS: unchanged historical snapshots for all seven tables"
+  echo "PASS: unchanged historical snapshots for all eleven tables"
 fi
 
 if [[ "$mode" != upgrade-dirty ]]; then
