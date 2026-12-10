@@ -18,7 +18,7 @@ DECLARE
     tab text;
     actor text;
     privilege_name text;
-    sections text[];
+    invalid_sections text[];
 BEGIN
     INSERT INTO auth.users (id, aud, role, email, raw_user_meta_data)
     VALUES (owner_a, 'authenticated', 'authenticated', owner_a || '@example.test', '{}'),
@@ -43,9 +43,9 @@ BEGIN
     IF EXISTS (SELECT FROM public.report_template_versions WHERE id = foreign_v) THEN
         RAISE EXCEPTION 'Foreign template visible';
     END IF;
-    FOREACH sections SLICE 1 IN ARRAY ARRAY[['done','done'],['done','other'],['done',null]] LOOP
+    FOREACH invalid_sections SLICE 1 IN ARRAY ARRAY[['done','done'],['done','other'],['done',null]] LOOP
         BEGIN
-            PERFORM public.save_report_template(null, sections, 'en','formal','brief');
+            PERFORM public.save_report_template(null, invalid_sections, 'en','formal','brief');
             RAISE EXCEPTION 'Invalid section list';
         EXCEPTION WHEN check_violation THEN NULL;
         END;
