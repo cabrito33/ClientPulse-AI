@@ -35,6 +35,15 @@ function expectOk(label, response) {
   return response.data;
 }
 
+function expectFields(label, record, expected) {
+  const actual = Object.keys(record);
+  const missing = expected.filter(field => !actual.includes(field));
+  const extra = actual.filter(field => !expected.includes(field));
+  if (missing.length || extra.length) {
+    throw new Error(label + " fields differ: missing " + missing.join(",") + "; extra " + extra.join(","));
+  }
+}
+
 async function authFixture() {
   const email = randomUUID() + "@example.test";
   const password = randomUUID() + "!Aa1";
@@ -136,17 +145,21 @@ async function validate() {
     agency_id: agencyId, client_id: sibling.id, token: sibling.portal_token, expires_at: expiresAt,
   });
 
-  const route = "/rest/v1/reports?" + new URLSearchParams({ select: projection, id: "eq." + report.id });
+  // PostgrestQueryBuilder.select removes whitespace outside quoted identifiers.
+  const route = "/rest/v1/reports?" + new URLSearchParams({
+    select: projection.replace(/\s+(?=(?:[^"]*"[^"]*")*[^"]*$)/g, ""),
+    id: "eq." + report.id,
+  });
   const single = "application/vnd.pgrst.object+json";
   const approvalRead = expectOk("Exact approval embed", await request(route, { token: owner, accept: single }));
   assert.equal(approvalRead.id, report.id);
   assert.equal(approvalRead.agency_id, agencyId);
   assert.equal(approvalRead.client_id, client.id);
-  assert.deepEqual(Object.keys(approvalRead).sort(), [
+  expectFields("Approval report", approvalRead, [
     "id", "agency_id", "client_id", "status", "period_start", "period_end",
     "summary_done", "summary_blockers", "summary_next_steps", "original_summary",
     "created_at", "review_opened_at", "clients",
-  ].sort());
+  ]);
 
   const associated = Array.isArray(approvalRead.clients) ? approvalRead.clients[0] : approvalRead.clients;
   if (Array.isArray(approvalRead.clients)) assert.equal(approvalRead.clients.length, 1);
