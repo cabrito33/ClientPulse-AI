@@ -19,6 +19,222 @@ export type Json =
 export interface Database {
   public: {
     Tables: {
+      report_templates: {
+        Row: {
+          agency_id: string;
+          created_at: string;
+          created_by: string;
+          id: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          agency_id: string;
+          created_at?: string;
+          created_by: string;
+          id?: string;
+        };
+        Update: {
+          agency_id?: string;
+          created_at?: string;
+          created_by?: string;
+          id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "report_templates_agency_id_fkey";
+            columns: [
+              "agency_id"
+            ];
+            isOneToOne: false;
+            referencedRelation: "agencies";
+            referencedColumns: [
+              "id"
+            ];
+          },
+          {
+            foreignKeyName: "report_templates_agency_id_fkey";
+            columns: [
+              "agency_id"
+            ];
+            isOneToOne: false;
+            referencedRelation: "success_metrics";
+            referencedColumns: [
+              "agency_id"
+            ];
+          }
+        ];
+      };
+      report_template_versions: {
+        Row: {
+          agency_id: string;
+          created_at: string;
+          created_by: string;
+          detail: string;
+          id: string;
+          language: string;
+          revision: number;
+          sections: (string)[];
+          template_id: string;
+          tone: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          agency_id: string;
+          created_at?: string;
+          created_by: string;
+          detail: string;
+          id?: string;
+          language: string;
+          revision: number;
+          sections: (string)[];
+          template_id: string;
+          tone: string;
+        };
+        Update: {
+          agency_id?: string;
+          created_at?: string;
+          created_by?: string;
+          detail?: string;
+          id?: string;
+          language?: string;
+          revision?: number;
+          sections?: (string)[];
+          template_id?: string;
+          tone?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "report_template_versions_agency_id_template_id_fkey";
+            columns: [
+              "agency_id",
+              "template_id"
+            ];
+            isOneToOne: false;
+            referencedRelation: "report_templates";
+            referencedColumns: [
+              "agency_id",
+              "id"
+            ];
+          }
+        ];
+      };
+      report_config_versions: {
+        Row: {
+          agency_id: string;
+          client_id: string;
+          created_at: string;
+          created_by: string;
+          detail: string;
+          id: string;
+          language: string;
+          project_id: string | null;
+          revision: number;
+          selector_field_id: string | null;
+          selector_option_id: string | null;
+          template_version_id: string;
+          tone: string;
+          weekly_day: number;
+          weekly_hour_utc: number;
+        };
+        ComputedFields: never;
+        Insert: {
+          agency_id: string;
+          client_id: string;
+          created_at?: string;
+          created_by: string;
+          detail: string;
+          id?: string;
+          language: string;
+          project_id?: string | null;
+          revision: number;
+          selector_field_id?: string | null;
+          selector_option_id?: string | null;
+          template_version_id: string;
+          tone: string;
+          weekly_day: number;
+          weekly_hour_utc: number;
+        };
+        Update: {
+          agency_id?: string;
+          client_id?: string;
+          created_at?: string;
+          created_by?: string;
+          detail?: string;
+          id?: string;
+          language?: string;
+          project_id?: string | null;
+          revision?: number;
+          selector_field_id?: string | null;
+          selector_option_id?: string | null;
+          template_version_id?: string;
+          tone?: string;
+          weekly_day?: number;
+          weekly_hour_utc?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "report_config_versions_agency_id_template_version_id_fkey";
+            columns: [
+              "agency_id",
+              "template_version_id"
+            ];
+            isOneToOne: false;
+            referencedRelation: "report_template_versions";
+            referencedColumns: [
+              "agency_id",
+              "id"
+            ];
+          },
+          {
+            foreignKeyName: "report_config_versions_client_id_agency_id_fkey";
+            columns: [
+              "client_id",
+              "agency_id"
+            ];
+            isOneToOne: false;
+            referencedRelation: "clients";
+            referencedColumns: [
+              "id",
+              "agency_id"
+            ];
+          }
+        ];
+      };
+      report_config_current: {
+        Row: {
+          agency_id: string;
+          client_id: string;
+          version_id: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          agency_id: string;
+          client_id: string;
+          version_id: string;
+        };
+        Update: {
+          agency_id?: string;
+          client_id?: string;
+          version_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "report_config_current_agency_id_client_id_version_id_fkey";
+            columns: [
+              "agency_id",
+              "client_id",
+              "version_id"
+            ];
+            isOneToOne: false;
+            referencedRelation: "report_config_versions";
+            referencedColumns: [
+              "agency_id",
+              "client_id",
+              "id"
+            ];
+          }
+        ];
+      };
       profiles: {
         Row: {
           id: string;
@@ -530,6 +746,32 @@ export interface Database {
       [_ in never]: never;
     };
     Functions: {
+      save_report_template: {
+        Args: {
+          p_detail: string;
+          p_language: string;
+          p_sections: (string)[];
+          p_template_id: string | null;
+          p_tone: string;
+        };
+        Returns: string;
+      };
+      save_report_configuration: {
+        Args: {
+          p_client_id: string;
+          p_detail: string;
+          p_expected_version_id: string | null;
+          p_language: string;
+          p_project_id?: string;
+          p_selector_field_id?: string;
+          p_selector_option_id?: string;
+          p_template_version_id: string;
+          p_tone: string;
+          p_weekly_day: number;
+          p_weekly_hour_utc: number;
+        };
+        Returns: string;
+      };
       get_my_agency_id: {
         Args: Record<PropertyKey, never>;
         Returns: string | null;

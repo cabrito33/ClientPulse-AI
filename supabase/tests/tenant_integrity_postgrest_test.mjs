@@ -145,6 +145,28 @@ async function validate() {
     agency_id: agencyId, client_id: sibling.id, token: sibling.portal_token, expires_at: expiresAt,
   });
 
+  if (process.argv[3] === "config") {
+    const save = (name, token, body) => request("/rest/v1/rpc/" + name, { method: "POST", token, body });
+    const settings = { p_language: "en", p_tone: "formal", p_detail: "brief" };
+    const template = { ...settings, p_template_id: null, p_sections: ["done", "blockers"] };
+    const version = expectOk("Template RPC", await save("save_report_template", owner, template));
+    const args = { ...settings, p_client_id: client.id, p_expected_version_id: null,
+      p_template_version_id: version, p_weekly_day: 5, p_weekly_hour_utc: 9 };
+    const name = "save_report_configuration";
+    const first = expectOk("Config RPC", await save(name, owner, args));
+    assert.equal((await save(name, outsider, args)).status, 403);
+    assert.equal((await save(name, owner, args)).data.code, "40001");
+    const path = "/rest/v1/report_config_versions";
+    assert.deepEqual(expectOk("Foreign config read", await request(path, { token: outsider })), []);
+    assert.equal((await request(path)).ok, false);
+    assert.equal((await request(path, { token: owner, method: "POST", body: {} })).status, 403);
+    const rows = expectOk("Owner history", await request(path, { token: owner }));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].id, first);
+    assert.equal(rows[0].template_version_id, version);
+    console.log("PASS: configuration Auth, RPC, stale initial write, RLS and direct write denial");
+  }
+
   // PostgrestQueryBuilder.select removes whitespace outside quoted identifiers.
   const route = "/rest/v1/reports?" + new URLSearchParams({
     select: projection.replace(/\s+(?=(?:[^"]*"[^"]*")*[^"]*$)/g, ""),

@@ -119,7 +119,9 @@ SQL
 
 check_scheduler
 mapfile -t migrations < <(find "$repo/supabase/migrations" -maxdepth 1 -name '*.sql' | LC_ALL=C sort)
-test "${#migrations[@]}" -eq 16
+test "${#migrations[@]}" -eq 17
+config="${migrations[16]}"
+test "$(basename "$config")" = 20261210190000_versioned_report_configurations.sql
 final="${migrations[15]}"
 test "$(basename "$final")" = 20261210160004_enforce_tenant_reference_integrity.sql
 for migration in "${migrations[@]}"; do
@@ -178,6 +180,7 @@ SQL
     echo "PASS: dirty upgrade SQLSTATE 23503 and complete schema rollback"
   else
     db_sql < "$final"
+    db_sql < "$config"
   fi
   snapshot_data > "$stack/data-after"
   cmp "$stack/data-before" "$stack/data-after"
@@ -207,7 +210,9 @@ BEGIN
 END
 $check$;
 SQL
-  for suite in rls_isolation_test.sql tenant_integrity_test.sql tenant_integrity_update_test.sql; do
+  test "$(db_sql -Atc 'SELECT count(*) FROM public.report_config_versions')" = 0
+  test "$(db_sql -Atc 'SELECT count(*) FROM public.report_templates')" = 0
+  for suite in rls_isolation_test.sql tenant_integrity_test.sql tenant_integrity_update_test.sql config_versions_test.sql; do
     echo "Executing $suite"
     db_sql < "$repo/supabase/tests/$suite"
   done
@@ -217,6 +222,27 @@ if [[ "$mode" == clean ]]; then
   db_sql -c "NOTIFY pgrst, 'reload schema';"
   # Status contains throwaway keys. Keep it private and out of logs/artifacts.
   supabase status --workdir "$stack" --output json > "$stack/status.json"
-  node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json"
+  node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" config
+  source "$repo/supabase/tests/config_concurrency.sh"
+  supabase gen types --lang typescript --schema public --workdir "$stack" > "$stack/types.ts"
+  # Emit only the newly generated public type declarations, never row data.
+  node - "$stack/types.ts" <<'JS'
+const source = require("node:fs").readFileSync(process.argv[2], "utf8");
+for (const name of ["report_templates", "report_template_versions", "report_config_versions",
+                    "report_config_current", "save_report_template", "save_report_configuration"]) {
+  const match = new RegExp('(?:^|[\\s{;,])["\']?'+name+'["\']?\\s*:\\s*\\{').exec(source);
+  if (!match) throw new Error("Missing declaration for " + name);
+  const start = match.index + match[0].length - 1;
+  let depth = 1, end = start + 1;
+  while (depth && end < source.length) {
+    const char = source[end++];
+    if (char === "{") depth++;
+    if (char === "}") depth--;
+  }
+  if (depth) throw new Error("Incomplete declaration for " + name);
+  const declaration = name + ": " + source.slice(start, end);
+  for (const line of declaration.split("\n")) console.log("DP01_TYPE " + line);
+}
+JS
 fi
 check_scheduler
