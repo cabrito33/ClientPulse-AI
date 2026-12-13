@@ -114,7 +114,7 @@ async function handleScheduled(req: Request, runtime?: CandidateRuntime) {
         report_id?: string;
         existing_report_id?: string;
       }>,
-      errors: [] as Array<{ client_id: string; error: string }>,
+      errors: [] as Array<{ client_id: string; error: string; rate_limited?: boolean }>,
     };
 
     if (scheduledClients.length === 0) {

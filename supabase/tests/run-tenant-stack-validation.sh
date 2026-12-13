@@ -304,5 +304,20 @@ for (const name of ["report_templates", "report_template_versions", "report_conf
   for (const line of declaration.split("\n")) console.log("DP01_TYPE " + line);
 }
 JS
+
+  db_sql < "$repo/supabase/tests/fixtures/generation_handler_fixture.sql"
+  snapshot_generation_side_effects() {
+    for table in reports report_tasks portal_tokens delivery_logs sprint_metrics; do
+      db_sql -Atc "SELECT '$table', to_jsonb(t) FROM public.$table t ORDER BY t.id;"
+    done
+  }
+  snapshot_generation_side_effects > "$stack/generation-before"
+  deno check --no-lock "$repo/supabase/tests/report_generation_edge_integration.ts"
+  deno run --cached-only --no-lock --allow-read="$stack/status.json" --allow-net=127.0.0.1:54321 \
+    --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY,SCHEDULED_FUNCTION_SECRET \
+    "$repo/supabase/tests/report_generation_edge_integration.ts" "$stack/status.json"
+  snapshot_generation_side_effects > "$stack/generation-after"
+  cmp "$stack/generation-before" "$stack/generation-after"
+  echo 'PASS: Edge integration leaves reports, tasks, portal, metrics and delivery records unchanged'
 fi
 check_scheduler
