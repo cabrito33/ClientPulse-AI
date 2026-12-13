@@ -746,6 +746,16 @@ export interface Database {
       [_ in never]: never;
     };
     Functions: {
+      read_report_review_target: {
+        Args: {
+          p_agency_id: string;
+          p_client_id: string;
+          p_expected_context: Json;
+          p_window_end: string;
+          p_window_start: string;
+        };
+        Returns: Json;
+      };
       persist_report_revision: {
         Args: {
           p_candidate: Json;

@@ -6,7 +6,7 @@ const evidenceId = /^task-[1-9][0-9]{0,3}$/;
 const fingerprint = /^v1\.[a-f0-9]{64}$/;
 
 type Claim = { text: string; evidenceIds: string[] };
-type Candidate = { sections: { type: SectionType; claims: Claim[] }[] };
+export type Candidate = { sections: { type: SectionType; claims: Claim[] }[] };
 type Diagnostic = "invalid_schema" | "limit_exceeded" | "invalid_snapshot" | "unsupported_section" | "section_mismatch"
   | "missing_evidence" | "invalid_evidence_id" | "duplicate_evidence" | "unknown_evidence";
 
@@ -25,6 +25,8 @@ const invalid = (code: Diagnostic): Validation => ({ outcome: "invalid", code })
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const isSection = (value: unknown): value is SectionType => sectionTypes.some(type => type === value);
 const onlyKeys = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).every(key => keys.includes(key));
+
+export { evidenceId as candidateEvidenceId, limits as candidateLimits, sectionTypes as candidateSectionTypes };
 
 export function validateCandidate(raw: unknown, snapshot: TrustedEvidenceSnapshot): Validation {
   if (typeof raw !== "string") return invalid("invalid_schema");

@@ -15,7 +15,7 @@ BEGIN
         (first_client,agency,'Synthetic generation A','generation-a@example.test','shared-board','fixture',1,9,true),
         (sibling,agency,'Synthetic generation B','generation-b@example.test','shared-board','fixture',1,9,true);
     INSERT INTO report_assignment_private.board_fields VALUES (agency,'shared-board','client-field');
-    template_id := public.save_report_template(null,'{done}','en','formal','brief');
+    template_id := public.save_report_template(null,'{blockers,next_steps,done}','en','formal','brief');
     PERFORM report_assignment_private.save_configuration(true,first_client,null,template_id,'en','formal','brief',1,9,
         'shared-board','client-field','race-option');
     PERFORM report_assignment_private.save_configuration(true,sibling,null,template_id,'pt','casual','detailed',1,9,
