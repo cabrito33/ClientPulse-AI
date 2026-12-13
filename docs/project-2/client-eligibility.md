@@ -103,3 +103,16 @@ A teammate can take an independent GitHub Projects task to reproduce the overlap
 `bcfad4d` corrects the deadline in draft PR #73. All 19 selector, 21 eligibility, 8 GraphQL security and 5 rate-limit tests passed there. The final application checks passed ESLint, TypeScript, Server Action validation, the production build on loopback settings, 132 Node tests and 10 Playwright scenarios with local substitutes. `git diff --check` passed. Two initial clean runs passed SQL, Auth and the concurrency experiment, then stopped at the public type comparison. The generated relationship delta was inspected, applied and verified on the succeeding run.
 
 Manual security review covered the relocated invoker, the narrow public wrapper, no direct API grants on private objects, empty search paths, scoped foreign keys and both race outcomes. Codex Security could not start because Windows selected the Microsoft Store Python alias. No machine-wide setting was changed. No live board, tenant enrollment, provider call or production change was performed.
+
+## Phase 2C.2B.2 · Trusted generation context
+
+The [read-only resolver](../../supabase/migrations/20261213190724_resolve_report_generation_context.sql) accepts the agency/client pair established by the trusted generation handler. Its `STABLE` SQL statement resolves the board, current pointer, exact immutable configuration and template, approved active binding, complete board mapping set, presentation and weekly slot in one PostgreSQL snapshot. The mapping set is ordered by client ID. The resolver returns no token, provider configuration, or contact details. Its `SECURITY DEFINER` has an empty search path and explicit execute for `service_role` only. Anonymous and authenticated JWTs cannot call it, and API roles retain no private-schema access. A missing or mismatched scope returns null.
+
+| Route | Contract |
+| --- | --- |
+| `legacy` / `saved_intent` | Unmanaged client with or without saved configuration. Legacy settings remain authoritative. |
+| `managed_unassigned` | The legacy board or saved board is governed by the catalog and there is no active assignment. Generation must stop. |
+| `assignment_mismatch` | An active assignment conflicts with the client's board or current pin. Generation must stop. |
+| `active` | The exact configuration and its scoped active mapping set are available. The separate rollout and selection checks still apply. |
+
+[Resolver stack evidence](https://github.com/cabrito33/ClientPulse-AI/actions/runs/49151995595) passed clean replay of all 19 migrations and the compatible upgrade in disposable Supabase. Real Auth and PostgREST confirmed service-only execution and the legacy, saved-intent, managed-unassigned, cross-agency and active routes. Assignment concurrency and configuration regressions still passed. The generated public contract adds only the service RPC relative to DP-03B. The branch-only workflow was retired from this draft after validation.

@@ -756,6 +756,10 @@ export interface Database {
         };
         Returns: string;
       };
+      resolve_report_generation_context: {
+        Args: { p_agency_id: string; p_client_id: string };
+        Returns: Json;
+      };
       save_report_configuration: {
         Args: {
           p_client_id: string;

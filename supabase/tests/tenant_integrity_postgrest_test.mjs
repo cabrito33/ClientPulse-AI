@@ -246,6 +246,44 @@ async function validate() {
     console.log("PASS: real Auth/PostgREST accepts saved intent, rejects foreign and direct mutations, and exposes no binding RPC");
   }
 
+  if (process.argv[3] === "resolver") {
+    const resolve = (p_agency_id, p_client_id, token = adminKey, key = adminKey) =>
+      request("/rest/v1/rpc/resolve_report_generation_context", {
+        method: "POST", token, key, body: { p_agency_id, p_client_id },
+      });
+    for (const token of [owner, outsider, anonKey]) {
+      assert.equal((await resolve(agencyId, client.id, token, anonKey)).ok, false);
+    }
+    const legacy = expectOk("Server-only legacy context", await resolve(agencyId, client.id));
+    assert.deepEqual(legacy, { route: "legacy", agencyId, clientId: client.id, boardId: "fixture-board" });
+    assert.equal(expectOk("Cross-agency context", await resolve(outsiderAgencies[0].id, client.id)), null);
+    const settings = { p_language: "en", p_tone: "formal", p_detail: "brief" };
+    const write = (name, body) => request("/rest/v1/rpc/" + name, { method: "POST", token: owner, body });
+    const version = expectOk("Template creation", await write("save_report_template", {
+      ...settings, p_template_id: null, p_sections: ["done"],
+    }));
+    expectOk("Saved intent", await write("save_report_configuration", {
+      ...settings, p_client_id: client.id, p_template_version_id: version, p_expected_version_id: null,
+      p_weekly_day: 5, p_weekly_hour_utc: 9, p_project_id: "fixture-board",
+      p_selector_field_id: "client-field", p_selector_option_id: "opt-a",
+    }));
+    assert.equal(expectOk("Intent does not enroll", await resolve(agencyId,client.id)).route, "saved_intent");
+
+    const activeId = "a3100000-0000-4000-8000-000000000001";
+    const siblingId = "a3100000-0000-4000-8000-000000000002";
+    const [activeClient] = expectOk("Synthetic active scope", await request("/rest/v1/clients?id=eq." + activeId,
+      { token: adminKey, key: adminKey }));
+    const active = expectOk("Active server context", await resolve(activeClient.agency_id,activeId));
+    assert.equal(active.route, "active");
+    assert.equal(active.selector.optionId, "race-option");
+    assert.equal(active.activeMappings.length, 1);
+    assert.equal(active.activeMappings[0].clientId, activeId);
+    assert.equal(expectOk("Managed client without binding", await resolve(activeClient.agency_id,siblingId)).route,
+      "managed_unassigned");
+    assert.doesNotMatch(JSON.stringify(active), /pat_token|portal_token|password|email/);
+    console.log("PASS: real Auth/PostgREST isolates the resolver, preserves legacy and saved-intent routes, and restricts active context");
+  }
+
   // PostgrestQueryBuilder.select removes whitespace outside quoted identifiers.
   const route = "/rest/v1/reports?" + new URLSearchParams({
     select: projection.replace(/\s+(?=(?:[^"]*"[^"]*")*[^"]*$)/g, ""),
