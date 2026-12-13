@@ -205,7 +205,6 @@ SQL
     echo "Applying $(basename "$provenance") to preserved reports and settings"
     db_sql < "$provenance"
     db_sql < "$review_lookup"
-    db_sql < "$correction"
     snapshot_settings > "$stack/settings-after"
     cmp "$stack/settings-before" "$stack/settings-after"
     test "$(db_sql -Atc 'SELECT count(*) FROM public.report_config_versions')" = 2
@@ -271,6 +270,60 @@ SQL
     echo "Executing $suite"
     db_sql < "$repo/supabase/tests/$suite"
   done
+fi
+
+if [[ "$mode" == upgrade-clean ]]; then
+  # Apply DP-07A to a real existing DP-06 revision after rehearsing the legacy migration chain.
+  {
+    cat "$repo/supabase/tests/fixtures/report_revision_upgrade.sql" "$repo/supabase/tests/fixtures/generation_handler_fixture.sql"
+    cat <<'SQL'
+SELECT public.persist_report_revision(c.id, public.resolve_report_generation_context(c.agency_id,c.id),
+    '2026-11-30 09:00+00','2026-12-07 09:00+00',NULL,'scheduled',
+    '{"outcome":"requires_semantic_review","provider":"synthetic","promptVersion":"fixture-v1","validationPolicyVersion":"cp2-claims-pg-v1"}',
+    '[{"evidenceId":"task-1","title":"Historic evidence","status":"done"}]',
+    '{"sections":[{"type":"blockers","claims":[{"text":"Historic generated claim","evidenceIds":["task-1"]}]},
+        {"type":"next_steps","claims":[]},{"type":"done","claims":[]}]}')
+FROM public.clients c WHERE c.id='b3100000-0000-4000-8000-000000000001';
+SQL
+  } | db_sql
+  snapshot_provenance_upgrade() {
+    for table in windows revisions evidence claims claim_evidence; do
+      db_sql -Atc "SELECT '$table', to_jsonb(t)-ARRAY['context_digest','edited_by','edited_at','generation_revision_id',
+        'correction_outcome','correction_policy_version']
+        FROM report_provenance_private.$table t ORDER BY 2;"
+    done
+  }
+  snapshot_provenance_upgrade > "$stack/provenance-upgrade-before"
+  snapshot_data > "$stack/before-corrections-migration"
+  snapshot_settings > "$stack/before-corrections-settings"
+  db_sql < "$correction"
+  snapshot_provenance_upgrade > "$stack/provenance-upgrade-after"
+  cmp "$stack/provenance-upgrade-before" "$stack/provenance-upgrade-after"
+  snapshot_data > "$stack/after-corrections-migration"
+  snapshot_settings > "$stack/after-corrections-settings"
+  cmp "$stack/before-corrections-migration" "$stack/after-corrections-migration"
+  cmp "$stack/before-corrections-settings" "$stack/after-corrections-settings"
+  db_sql <<'SQL'
+DO $test$
+DECLARE
+    c constant uuid := 'b3100000-0000-4000-8000-000000000001';
+    actor constant uuid := 'b3000000-0000-4000-8000-000000000001';
+    draft jsonb := public.read_report_revision(actor,c,'2026-11-30 09:00+00','2026-12-07 09:00+00',NULL);
+BEGIN
+    IF draft->>'outcome' IS DISTINCT FROM 'requires_semantic_review'
+        OR draft#>>'{deliverable,sections,0,claims,0}' IS DISTINCT FROM 'Historic generated claim' THEN
+        RAISE EXCEPTION 'Pre-migration draft is no longer readable';
+    END IF;
+    BEGIN
+        PERFORM public.correct_report_revision(actor,c,'2026-11-30 09:00+00','2026-12-07 09:00+00',
+            (draft->>'revisionId')::uuid,(jsonb_build_object('sections',draft->'sections'))::text);
+        RAISE EXCEPTION 'Pre-migration draft was editable without a trusted assignment binding';
+    EXCEPTION WHEN SQLSTATE '55000' THEN NULL;
+    END;
+    RAISE NOTICE 'PASS: DP-06 history and its canonical content survive the upgrade; unbound history remains read-only';
+END
+$test$;
+SQL
 fi
 
 if [[ "$mode" == clean ]]; then

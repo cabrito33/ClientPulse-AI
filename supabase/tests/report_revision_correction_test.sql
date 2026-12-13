@@ -36,9 +36,10 @@ BEGIN
             OR written.edited_by IS DISTINCT FROM actor OR written.edited_at NOT BETWEEN original.generated_at AND clock_timestamp()
             OR original.edited_by IS NOT NULL OR original.predecessor_id IS NOT NULL
             OR written.evidence_digest IS DISTINCT FROM original.evidence_digest
-            OR (to_jsonb(written)-ARRAY['id','predecessor_id','edited_by','edited_at','generation_revision_id','correction_outcome'])
+            OR written.correction_policy_version IS DISTINCT FROM 'cp2-claims-pg-v1'
+            OR (to_jsonb(written)-ARRAY['id','predecessor_id','edited_by','edited_at','generation_revision_id','correction_outcome','correction_policy_version'])
                 IS DISTINCT FROM
-               (to_jsonb(original)-ARRAY['id','predecessor_id','edited_by','edited_at','generation_revision_id','correction_outcome'])
+               (to_jsonb(original)-ARRAY['id','predecessor_id','edited_by','edited_at','generation_revision_id','correction_outcome','correction_policy_version'])
             OR EXISTS (
                 (SELECT local_id,title,status FROM report_provenance_private.evidence WHERE revision_id=written.id
                     EXCEPT SELECT local_id,title,status FROM report_provenance_private.evidence WHERE revision_id=original.id)

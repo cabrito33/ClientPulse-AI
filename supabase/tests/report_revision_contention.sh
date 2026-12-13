@@ -24,13 +24,17 @@ wait_for_backend "application_name='cp2_edit_second' AND wait_event_type='Lock' 
 echo 'PASS: PostgreSQL observed a second correction transaction blocked by the first'
 echo 'COMMIT;' >&7
 exec 7>&-
-wait "$edit_winner"
+if ! wait "$edit_winner"; then cat "$stack/edit-winner" >&2; exit 1; fi
 if wait "$edit_loser"; then echo 'Both corrections won the same expected-current CAS' >&2; exit 1; fi
-grep -q '40001:.*Report review revision changed' "$stack/edit-loser"
-edit_current=$(db_sql -Atc "SELECT current_revision_id FROM report_provenance_private.windows WHERE client_id='$edit_client'")
-[[ "$edit_current" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && "$edit_current" != "$edit_previous" ]]
-grep -Fq "$edit_current" "$stack/edit-winner"
-test "$(db_sql -Atc "SELECT count(*) FROM report_provenance_private.revisions WHERE client_id='$edit_client'")" = 2
+if ! grep -q '40001:.*Report review revision changed' "$stack/edit-loser"; then cat "$stack/edit-loser" >&2; exit 1; fi
+edit_current=$(db_sql -Atc "SELECT current_revision_id FROM report_provenance_private.windows
+  WHERE client_id='$edit_client' AND window_end='2026-12-07 09:00+00'")
+if [[ -z "$edit_current" || "$edit_current" == "$edit_previous" ]] || ! grep -Fq "$edit_current" "$stack/edit-winner"; then
+  echo 'The expected window does not point to the committed correction' >&2
+  exit 1
+fi
+test "$(db_sql -Atc "SELECT count(*) FROM report_provenance_private.revisions
+  WHERE predecessor_id='$edit_previous' AND edited_by='$edit_actor'")" = 1
 echo 'PASS: one correction committed and the losing transaction returned SQLSTATE 40001'
 
 # A valid local ID from another revision cannot be copied into the current snapshot.
@@ -49,7 +53,7 @@ if db_sql -v VERBOSITY=verbose -c "SET ROLE service_role;
   echo 'Cross-revision reference was accepted' >&2
   exit 1
 fi
-grep -q '22023:.*Invalid correction' "$stack/invalid-edit"
+if ! grep -q '22023:.*Invalid correction' "$stack/invalid-edit"; then cat "$stack/invalid-edit" >&2; exit 1; fi
 snapshot_tables "${private_tables[@]}" > "$stack/after-invalid-edit"
 cmp "$stack/before-invalid-edit" "$stack/after-invalid-edit"
 echo 'PASS: cross-revision reference fails after a valid child insert and rolls back all five private tables'

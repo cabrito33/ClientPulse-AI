@@ -7,10 +7,12 @@ ALTER TABLE report_provenance_private.revisions
     ADD COLUMN edited_at timestamptz,
     ADD COLUMN generation_revision_id uuid,
     ADD COLUMN correction_outcome text CHECK (correction_outcome IN ('requires_semantic_review','no_content')),
+    ADD COLUMN correction_policy_version text CHECK (correction_policy_version ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'),
     ADD FOREIGN KEY (window_id,generation_revision_id) REFERENCES report_provenance_private.revisions(window_id,id),
     ADD CHECK (CASE WHEN edited_by IS NULL THEN
-        edited_at IS NULL AND generation_revision_id IS NULL AND correction_outcome IS NULL
+        edited_at IS NULL AND generation_revision_id IS NULL AND correction_outcome IS NULL AND correction_policy_version IS NULL
         ELSE edited_at IS NOT NULL AND generation_revision_id IS NOT NULL AND correction_outcome IS NOT NULL
+            AND correction_policy_version IS NOT NULL
             AND context_digest IS NOT NULL AND predecessor_id IS NOT NULL AND generation_revision_id <> id
             AND outcome IN ('requires_semantic_review','fallback_requires_review') END);
 
@@ -56,7 +58,7 @@ CREATE FUNCTION public.read_report_revision(
             'promptVersion', r.prompt_version, 'validationPolicyVersion', r.validation_policy_version,
             'outcome', r.outcome, 'diagnostics', r.diagnostics, 'fallbackReason', r.fallback_reason),
         'correction', CASE WHEN r.edited_by IS NOT NULL THEN jsonb_build_object(
-            'actorId', r.edited_by, 'editedAt', r.edited_at, 'validationPolicyVersion', 'cp2-claims-pg-v1') END)
+            'actorId', r.edited_by, 'editedAt', r.edited_at, 'validationPolicyVersion', r.correction_policy_version) END)
     FROM report_provenance_private.windows w
     JOIN public.agencies a ON a.id=w.agency_id AND a.user_id=p_actor_id
     JOIN report_provenance_private.revisions r ON r.window_id=w.id AND r.id=coalesce(p_revision_id,w.current_revision_id)
@@ -169,12 +171,13 @@ BEGIN
     END LOOP;
     INSERT INTO report_provenance_private.revisions(id,agency_id,client_id,window_id,predecessor_id,config_version_id,
         template_version_id,mode,generated_at,outcome,diagnostics,provider,actual_model,prompt_version,validation_policy_version,
-        fallback_reason,evidence_digest,preview_fingerprint,context_digest,edited_by,edited_at,generation_revision_id,correction_outcome)
+        fallback_reason,evidence_digest,preview_fingerprint,context_digest,edited_by,edited_at,generation_revision_id,
+        correction_outcome,correction_policy_version)
     VALUES (new_id,agency,p_client_id,win.id,previous.id,previous.config_version_id,previous.template_version_id,
         previous.mode,previous.generated_at,previous.outcome,previous.diagnostics,previous.provider,previous.actual_model,
         previous.prompt_version,previous.validation_policy_version,previous.fallback_reason,previous.evidence_digest,
         previous.preview_fingerprint,previous.context_digest,p_actor_id,clock_timestamp(),
-        coalesce(previous.generation_revision_id,previous.id),result);
+        coalesce(previous.generation_revision_id,previous.id),result,'cp2-claims-pg-v1');
     UPDATE report_provenance_private.windows SET current_revision_id=new_id WHERE id=win.id;
     RETURN jsonb_build_object('revisionId',new_id,'outcome',result);
 EXCEPTION WHEN check_violation OR unique_violation OR foreign_key_violation OR not_null_violation
