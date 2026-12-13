@@ -10,12 +10,13 @@ const anonKey = config.ANON_KEY;
 const adminKey = config.SERVICE_ROLE_KEY;
 if (!anonKey || !adminKey) throw new Error("Missing disposable local stack keys");
 
-async function request(path, { method = "GET", token = anonKey, key = anonKey, body, accept, prefer } = {}) {
+async function request(path, { method = "GET", token = anonKey, key = anonKey, body, accept, prefer, schema } = {}) {
   const url = new URL(path, api);
   assert.equal(url.origin, api.origin);
   const headers = { apikey: key, Authorization: "Bearer " + token };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (accept) headers.Accept = accept;
+  if (schema) headers[method === "GET" ? "Accept-Profile" : "Content-Profile"] = schema;
   if (prefer) headers.Prefer = prefer;
   const response = await fetch(url, {
     method,
@@ -206,6 +207,43 @@ async function validate() {
     assert.equal(stored.language, "en");
     assert.deepEqual(expectOk("Historical reports are unchanged", await reports()), before);
     console.log("PASS: DP-02 real Auth and PostgREST owner scope, invalid input, exact reuse, appends, CAS and historical content");
+  }
+
+  if (process.argv[3] === "assignments") {
+    const save = (functionName, token, body, key, schema) => request("/rest/v1/rpc/" + functionName, {
+      method: "POST", token, key, body, schema,
+    });
+    const settings = { p_language: "en", p_tone: "formal", p_detail: "brief" };
+    const template = expectOk("Owner template", await save("save_report_template", owner, {
+      ...settings, p_template_id: null, p_sections: ["done"],
+    }));
+    const name = "save_report_configuration";
+    const original = {
+      ...settings, p_client_id: client.id, p_template_version_id: template, p_expected_version_id: null,
+      p_weekly_day: 1, p_weekly_hour_utc: 9, p_project_id: "fixture-board",
+      p_selector_field_id: "fixture-field", p_selector_option_id: "same-saved-intent",
+    };
+    const first = expectOk("Save selector intent", await save(name, owner, original));
+    expectOk("Save overlapping sibling intent", await save(name, owner, { ...original, p_client_id: sibling.id }));
+    assert.equal((await save(name, owner, original)).data.code, "40001");
+    assert.equal((await save(name, outsider, original)).status, 403);
+    assert.deepEqual(expectOk("Foreign active intent read", await request("/rest/v1/report_config_current", {
+      token: outsider,
+    })), []);
+
+    for (const [token, key] of [[anonKey, anonKey], [owner, anonKey], [outsider, anonKey], [adminKey, adminKey]]) {
+      const privateCall = await save("save_configuration", token, { ...original, p_bind_assignment: true }, key,
+        "report_assignment_private");
+      assert.equal(privateCall.data.code, "PGRST106");
+      assert.equal((await save(name, token, { ...original, p_bind_assignment: true }, key)).ok, false);
+      assert.equal((await request("/rest/v1/active_assignments", { token, key, schema: "report_assignment_private" })).ok, false);
+      assert.equal((await request("/rest/v1/report_config_current", {
+        token, key, method: "POST", body: { agency_id: agencyId, client_id: client.id, version_id: first },
+      })).ok, false);
+    }
+    assert.equal((await save(name, anonKey, original)).ok, false);
+    assert.equal((await save(name, adminKey, original, adminKey)).ok, false);
+    console.log("PASS: real Auth/PostgREST accepts saved intent, rejects foreign and direct mutations, and exposes no binding RPC");
   }
 
   // PostgrestQueryBuilder.select removes whitespace outside quoted identifiers.
