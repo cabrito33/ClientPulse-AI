@@ -84,6 +84,9 @@ async function handleManual(req: Request, runtime?: CandidateRuntime) {
     // verified by RLS in step 4. Never read PAT using an agency_id from the request body.
     const adminClient = createAdminClient();
     const context = await resolveGenerationContext(adminClient, client);
+    if (useLegacyGeneration(context) && ('preview_fingerprint' in body || 'config_version_id' in body || 'window' in body)) {
+      throw new GenerationStop('managed_assignment_required');
+    }
     if (!useLegacyGeneration(context)) {
       const status = await runCandidateGeneration(adminClient, client, context, body, false, runtime);
       return new Response(JSON.stringify({ status }), {

@@ -6,7 +6,7 @@ export const windowEnd = "2026-12-14T09:00:00.000Z";
 export const statusFieldId = "status-field";
 export const secret = "EXCLUDED_CLIENT_SENTINEL";
 
-export function generationGitHub({ optionA = "opt-a", empty = false, fault, observe = () => {} } = {}) {
+export function generationGitHub({ optionA = "opt-a", empty = false, fault, titleA = "Client A work https://internal.example/hidden", cardA = "CARD_A_PRIVATE", transform = rows => rows, observe = () => {} } = {}) {
   const boardId = "shared-board";
   const fieldId = "client-field";
   const page = nodes => ({ nodes, totalCount: nodes.length, pageInfo: {
@@ -27,18 +27,19 @@ export function generationGitHub({ optionA = "opt-a", empty = false, fault, obse
     const { query, variables } = JSON.parse(init.body);
     let node;
     if (query === SELECTOR_QUERIES.fields) {
-      node = { id: boardId, fields: page([fieldId, statusFieldId].map(id => ({ id, __typename: "ProjectV2SingleSelectField" }))) };
+      const fields = fault === "status" ? [fieldId] : [fieldId, statusFieldId];
+      node = { id: boardId, fields: page(fields.map(id => ({ id, __typename: "ProjectV2SingleSelectField" }))) };
     } else if (query === SELECTOR_QUERIES.options) {
       node = { id: variables.id, project: { id: boardId }, options: variables.withNames
         ? [{ id: "done", name: "Done" }]
         : [optionA, ...(fault === "selector" ? [] : ["opt-b"])].map(id => ({ id })) };
     } else if (query === SELECTOR_QUERIES.items) {
       observe();
-      const items = page(empty ? [] : [
-        task("CARD_A_PRIVATE", optionA, "Client A work https://internal.example/hidden", windowStart),
+      const items = page(transform(empty ? [] : [
+        task(cardA, optionA, titleA, windowStart),
         task("CARD_B_PRIVATE", "opt-b", "Client B work", "2026-12-13T23:59:59Z"),
         task("CARD_EXCLUDED", optionA, secret, windowEnd),
-      ]);
+      ]));
       if (fault === "partial") items.pageInfo = { hasNextPage: true, endCursor: null };
       node = { id: boardId, items };
     } else throw new Error("Unexpected selector operation");

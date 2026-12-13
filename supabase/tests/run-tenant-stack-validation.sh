@@ -314,16 +314,25 @@ JS
   [[ "$generation_owner" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
   db_sql -v generation_owner="$generation_owner" < "$repo/supabase/tests/fixtures/generation_handler_fixture.sql"
   snapshot_generation_side_effects() {
-    for table in reports report_tasks portal_tokens delivery_logs sprint_metrics; do
-      db_sql -Atc "SELECT '$table', to_jsonb(t) FROM public.$table t ORDER BY t.id;"
+    for table in public.reports public.report_tasks public.portal_tokens public.delivery_logs public.sprint_metrics \
+      public.report_templates public.report_template_versions public.report_config_versions public.report_config_current \
+      public.clients public.audit_logs report_assignment_private.board_fields report_assignment_private.active_assignments; do
+      db_sql -Atc "SELECT '$table', count(*) FROM $table; SELECT '$table', to_jsonb(t) FROM $table t ORDER BY to_jsonb(t);"
     done
   }
+  run_generation_edge() {
+    deno run "${edge_options[@]}" --allow-read="$stack/status.json,$edge_auth" \
+      --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY,SCHEDULED_FUNCTION_SECRET,NEXT_PUBLIC_APP_URL \
+      "$edge_test" "$stack/status.json" "$edge_auth" "$1"
+  }
   snapshot_generation_side_effects > "$stack/generation-before"
-  deno run "${edge_options[@]}" --allow-read="$stack/status.json,$edge_auth" \
-    --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY,SCHEDULED_FUNCTION_SECRET,NEXT_PUBLIC_APP_URL \
-    "$edge_test" "$stack/status.json" "$edge_auth" exercise
+  run_generation_edge preview
+  snapshot_generation_side_effects > "$stack/preview-after"
+  cmp "$stack/generation-before" "$stack/preview-after"
+  echo 'PASS: preview leaves 13 application tables unchanged, including reports, configuration, assignments and delivery'
+  run_generation_edge exercise
   snapshot_generation_side_effects > "$stack/generation-after"
-  cmp "$stack/generation-before" "$stack/generation-after"
-  echo 'PASS: Edge integration leaves reports, tasks, portal, metrics and delivery records unchanged'
+  cmp "$stack/preview-after" "$stack/generation-after"
+  echo 'PASS: isolated generation leaves the same 13 application tables unchanged'
 fi
 check_scheduler

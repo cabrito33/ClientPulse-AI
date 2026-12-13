@@ -14,7 +14,7 @@ type Transport = Pick<GraphQLRequestOptions, "fetchFn" | "sleepFn">;
 type Row = Record<string, unknown>;
 type Failure = "invalid_selector" | "unknown_field" | "unsupported_field" | "unknown_option" | "scope_mismatch"
   | "invalid_response" | "inaccessible_data" | "incomplete_retrieval" | "duplicate_item" | "unsupported_item_type"
-  | "invalid_timestamp" | "budget_exhausted" | "rate_limited" | "upstream_failure";
+  | "invalid_timestamp" | "budget_exhausted" | "rate_limited" | "upstream_failure" | "status_unavailable";
 
 export class SelectorRetrievalError extends Error {
   readonly code: Failure;
@@ -201,7 +201,12 @@ export async function fetchSelectorSnapshot(pat: string, scope: BoardScope, tran
   const fields = uniqueRows(await allPages(await readFields(null), PAGE_SIZE, readFields), "invalid_selector");
   const options = await readOptions(read, boardId, fields, fieldId, false);
   if (!options.has(optionId)) fail("unknown_option");
-  const statusOptions = statusFieldId ? await readOptions(read, boardId, fields, statusFieldId, true) : new Map<string, Row>();
+  const statusOptions = statusFieldId ? await readOptions(read, boardId, fields, statusFieldId, true).catch(error => {
+    if (error instanceof SelectorRetrievalError && ["unknown_field", "unsupported_field", "invalid_selector"].includes(error.code)) {
+      fail("status_unavailable");
+    }
+    throw error;
+  }) : new Map<string, Row>();
 
   const readItems = async (after: string | null) => (await read(SELECTOR_QUERIES.items, boardId, {
     after, first: PAGE_SIZE, valuesFirst: VALUE_PAGE_SIZE,

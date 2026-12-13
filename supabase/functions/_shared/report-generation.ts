@@ -15,10 +15,13 @@ type Context = Scope & (
 );
 
 // No runtime is wired into the production entrypoints. Only trusted, isolated callers can inject one.
-export type CandidateRuntime = {
+export type SelectionRuntime = {
   now: () => Date;
   status: (scope: Scope) => { statusFieldId: string; columnMapping?: ColumnMappingConfig } | null;
   githubFetch: typeof fetch;
+};
+
+export type CandidateRuntime = SelectionRuntime & {
   submit: (serialized: string) => Promise<void>;
 };
 
@@ -62,11 +65,27 @@ function weeklyWindow(now: Date, day: number, hour: number) {
   return { startMs: end.getTime() - 7 * 86_400_000, endMs: end.getTime() };
 }
 
-function checkCandidateRequest(body: unknown, scheduled: boolean) {
+export function isReportUuid(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
+}
+
+export function previewConfigVersion(versionId: unknown, window: unknown) {
+  if (!isReportUuid(versionId)) throw new GenerationStop("invalid_request", 400);
+  if (window !== "latest_closed_week") throw new GenerationStop("invalid_window", 400);
+  return versionId.toLowerCase();
+}
+
+function parseCandidateRequest(body: unknown, scheduled: boolean) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new GenerationStop("invalid_request", 400);
   const keys = Object.keys(body);
-  if (scheduled ? keys.length !== 0 : keys.some(key => key !== "client_id" && key !== "period_days") ||
-      ("period_days" in body && body.period_days !== 7)) throw new GenerationStop("invalid_request", 400);
+  if (scheduled && keys.length === 0) return null;
+  const input = body as Record<string, unknown>;
+  if (scheduled || keys.some(key => !["client_id", "period_days", "config_version_id", "window", "preview_fingerprint"].includes(key)) ||
+      ("period_days" in input && input.period_days !== 7) || !isReportUuid(input.client_id) ||
+      typeof input.preview_fingerprint !== "string" || !/^v1\.[a-f0-9]{64}$/.test(input.preview_fingerprint)) {
+    throw new GenerationStop("invalid_request", 400);
+  }
+  return { versionId: previewConfigVersion(input.config_version_id, input.window), fingerprint: input.preview_fingerprint };
 }
 
 async function scopedPat(db: Admin, agencyId: string) {
@@ -80,58 +99,101 @@ async function scopedPat(db: Admin, agencyId: string) {
   }
 }
 
-export async function runCandidateGeneration(
-  db: Admin, client: Client, context: Context, body: unknown, scheduled: boolean, runtime?: CandidateRuntime,
-) {
+type ActiveContext = Extract<Context, { route: "active" }>;
+
+function activeContext(context: Context): ActiveContext {
   if (context.route === "managed_unassigned") throw new GenerationStop("managed_assignment_required");
   if (context.route !== "active" || context.selector?.boardId !== context.boardId || !context.versionId ||
       !context.templateVersionId || !context.presentation || !Array.isArray(context.activeMappings)) {
     throw new GenerationStop("assignment_mismatch");
   }
-  if (!runtime) throw new GenerationStop("rollout_disabled");
+  return context;
+}
+
+async function selectReport(
+  db: Admin, client: Client, context: ActiveContext, window: ClientEligibilityInput["window"], runtime: SelectionRuntime,
+) {
+  const scope = { agencyId: context.agencyId, clientId: context.clientId };
+  const status = runtime.status({ ...scope, boardId: context.boardId });
+  if (!status || !/^[A-Za-z0-9_-]{1,128}$/.test(status.statusFieldId) || status.statusFieldId === context.selector.fieldId) {
+    throw new GenerationStop("status_unavailable");
+  }
+  const pat = await scopedPat(db, context.agencyId);
+  if (!pat) throw new GenerationStop("integration_unavailable");
+
+  let snapshot;
   try {
-    checkCandidateRequest(body, scheduled);
-    const now = runtime.now();
-    const window = weeklyWindow(now, context.weeklyDay, context.weeklyHourUtc);
-    if (scheduled && (now.getUTCDay() !== context.weeklyDay || now.getUTCHours() !== context.weeklyHourUtc)) return "not_due";
-
-    const scope = { agencyId: context.agencyId, clientId: context.clientId };
-    const status = runtime.status({ ...scope, boardId: context.boardId });
-    if (!status || !status.statusFieldId || status.statusFieldId === context.selector.fieldId) {
-      throw new GenerationStop("status_unavailable");
-    }
-    const pat = await scopedPat(db, context.agencyId);
-    if (!pat) throw new GenerationStop("integration_unavailable");
-
-    let snapshot;
-    try {
-      snapshot = await fetchSelectorSnapshot(pat, { agencyId: scope.agencyId, selector: context.selector,
-        statusFieldId: status.statusFieldId, columnMapping: status.columnMapping }, {
-        fetchFn: runtime.githubFetch,
-      });
-    } catch (error) {
-      if (error instanceof SelectorRetrievalError &&
-          ["invalid_selector", "unknown_option", "unknown_field", "unsupported_field"].includes(error.code)) {
+    snapshot = await fetchSelectorSnapshot(pat, { agencyId: scope.agencyId, selector: context.selector,
+      statusFieldId: status.statusFieldId, columnMapping: status.columnMapping }, { fetchFn: runtime.githubFetch });
+  } catch (error) {
+    if (error instanceof SelectorRetrievalError) {
+      if (error.code === "status_unavailable") throw new GenerationStop("status_unavailable");
+      if (["invalid_selector", "unknown_option", "unknown_field", "unsupported_field"].includes(error.code)) {
         throw new GenerationStop("selection_invalid");
       }
-      throw new GenerationStop("retrieval_failed", 503);
     }
-    const selection = selectClientItems({ scope, selector: context.selector, window, snapshot, activeMappings: context.activeMappings });
-    if (selection.outcome === "invalid") throw new GenerationStop("selection_invalid");
-    await confirmGenerationContext(db, client, context);
+    throw new GenerationStop("retrieval_failed", 503);
+  }
+  const selection = selectClientItems({ scope, selector: context.selector, window, snapshot, activeMappings: context.activeMappings });
+  if (selection.outcome === "invalid") throw new GenerationStop("selection_invalid");
+  await confirmGenerationContext(db, client, context);
+
+  const { language, tone, detail, sections } = context.presentation;
+  const tasks = selection.items.map((item, index) => ({
+    evidenceId: "task-" + (index + 1),
+    title: item.title.replace(/(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>()\]]+/gi, "").trim() || "[title withheld]",
+    status: item.status,
+  }));
+  // The selector sorts by source identity. Keep those IDs private inside the versioned digest input.
+  const canonical = JSON.stringify([
+    "clientpulse-preview", 1, "cp2-eligibility-v1", [scope.agencyId, scope.clientId],
+    [context.boardId, context.selector.fieldId, context.selector.optionId, status.statusFieldId],
+    [context.versionId, context.templateVersionId], [window.startMs, window.endMs],
+    [language, tone, detail, sections], [snapshot.complete, selection.outcome, Object.entries(selection.exclusions).sort()],
+    selection.items.map((item, index) => [item.sourceItemId, tasks[index].title, tasks[index].status]),
+  ]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+  const previewFingerprint = "v1." + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+
+  return {
+    configVersionId: context.versionId, templateVersionId: context.templateVersionId,
+    outcome: selection.outcome, eligibleTaskCount: tasks.length, exclusions: selection.exclusions,
+    window: { start: new Date(window.startMs).toISOString(), end: new Date(window.endMs).toISOString() },
+    presentation: { language, tone, detail, sections }, tasks, previewFingerprint,
+  };
+}
+
+export async function previewReportSelection(
+  db: Admin, client: Client, context: Context, versionId: string, runtime?: SelectionRuntime,
+) {
+  if (useLegacyGeneration(context)) throw new GenerationStop("managed_assignment_required");
+  const active = activeContext(context);
+  if (!runtime) throw new GenerationStop("rollout_disabled");
+  if (active.versionId !== versionId) throw new GenerationStop("config_stale");
+  return await selectReport(db, client, active, weeklyWindow(runtime.now(), active.weeklyDay, active.weeklyHourUtc), runtime);
+}
+
+export function confirmPreviewFingerprint(expected: string, actual: string) {
+  if (expected !== actual) throw new GenerationStop("preview_stale");
+}
+
+export async function runCandidateGeneration(
+  db: Admin, client: Client, context: Context, body: unknown, scheduled: boolean, runtime?: CandidateRuntime,
+) {
+  const active = activeContext(context);
+  if (!runtime) throw new GenerationStop("rollout_disabled");
+  try {
+    const request = parseCandidateRequest(body, scheduled);
+    if (request && request.versionId !== active.versionId) throw new GenerationStop("config_stale");
+    const now = runtime.now();
+    const window = weeklyWindow(now, active.weeklyDay, active.weeklyHourUtc);
+    if (scheduled && (now.getUTCDay() !== active.weeklyDay || now.getUTCHours() !== active.weeklyHourUtc)) return "not_due";
+
+    const selection = await selectReport(db, client, active, window, runtime);
+    if (request) confirmPreviewFingerprint(request.fingerprint, selection.previewFingerprint);
     if (selection.outcome === "empty") return "empty";
-    const { language, tone, detail, sections } = context.presentation;
-    const serialized = JSON.stringify({
-      window: { start: new Date(window.startMs).toISOString(), end: new Date(window.endMs).toISOString() },
-      presentation: { language, tone, detail, sections },
-      tasks: selection.items.map((item, index) => ({
-        evidenceId: "task-" + (index + 1),
-        title: item.title.replace(/(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>()\]]+/gi, "").trim() || "[title withheld]",
-        status: item.status,
-      })),
-    });
     try {
-      await runtime.submit(serialized);
+      await runtime.submit(JSON.stringify({ window: selection.window, presentation: selection.presentation, tasks: selection.tasks }));
     } catch {
       throw new GenerationStop("provider_failed", 502);
     }
