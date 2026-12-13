@@ -129,8 +129,8 @@ async function handleScheduled(req: Request, runtime?: CandidateRuntime) {
       try {
         const context = await resolveGenerationContext(supabase, client);
         if (!useLegacyGeneration(context)) {
-          const status = await runCandidateGeneration(supabase, client, context, body, true, runtime);
-          results.details.push({ client_id: client.id, status });
+          const result = await runCandidateGeneration(supabase, client, context, body, true, runtime);
+          results.details.push({ client_id: client.id, ...result });
           continue;
         }
 

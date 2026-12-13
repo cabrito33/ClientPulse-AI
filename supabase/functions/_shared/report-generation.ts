@@ -2,7 +2,8 @@ import type { createAdminClient } from "./supabaseClient.ts";
 import { decryptPat } from "./crypto.ts";
 import { fetchSelectorSnapshot, SelectorRetrievalError } from "./github-selector.ts";
 import { selectClientItems, type ClientEligibilityInput } from "./client-eligibility.ts";
-import { validateCandidate } from "./claim-validator.ts";
+import { buildFallback, candidatePolicyVersion, compatibleEvidence, createCandidatePrompt, readProviderOutcome, validProvider,
+  validatePersistableCandidate, type CandidateProvider } from "./candidate-provenance.ts";
 import type { ColumnMappingConfig } from "./github.ts";
 
 type Admin = ReturnType<typeof createAdminClient>;
@@ -23,7 +24,7 @@ export type SelectionRuntime = {
 };
 
 export type CandidateRuntime = SelectionRuntime & {
-  submit: (serialized: string) => Promise<string>;
+  provider: CandidateProvider;
 };
 
 export class GenerationStop extends Error {
@@ -178,6 +179,56 @@ export function confirmPreviewFingerprint(expected: string, actual: string) {
   if (expected !== actual) throw new GenerationStop("preview_stale");
 }
 
+type Selection = Awaited<ReturnType<typeof selectReport>>;
+
+async function expectedReviewTarget(db: Admin, context: ActiveContext, selection: Selection) {
+  const { data, error } = await db.rpc("read_report_review_target", {
+    p_agency_id: context.agencyId, p_client_id: context.clientId, p_expected_context: context,
+    p_window_start: selection.window.start, p_window_end: selection.window.end,
+  }).then(response => response, () => { throw new GenerationStop("persistence_read_failed", 503); });
+  if (error?.code === "40001") throw new GenerationStop("assignment_changed");
+  if (error) throw new GenerationStop("persistence_read_failed", 503);
+  if (data === null || typeof data !== "object" || Array.isArray(data) ||
+      (data.currentRevisionId !== null && !isReportUuid(data.currentRevisionId))) {
+    throw new GenerationStop("persistence_context_unavailable", 503);
+  }
+  return data.currentRevisionId;
+}
+
+async function generateProvenance(provider: CandidateProvider, selection: Selection) {
+  if (!validProvider(provider)) throw new GenerationStop("provider_configuration_invalid", 503);
+  const { id, requestedModel } = provider;
+  const prompt = await createCandidatePrompt();
+  const input = JSON.stringify({ window: selection.window, presentation: selection.presentation, tasks: selection.tasks });
+  let raw: unknown;
+  try {
+    raw = await provider.submit({ ...prompt, input, requestedModel }, AbortSignal.timeout(25_000));
+  } catch {
+    raw = { kind: "failure" };
+  }
+  const response = readProviderOutcome(raw);
+  const validation = response.kind === "response" ? validatePersistableCandidate(response.text, selection) : null;
+  const reason = !validation ? "provider_failed" : validation.outcome === "invalid" ? "invalid_candidate" : null;
+  const fallback = reason ? buildFallback(selection) : null;
+  const candidate = validation?.outcome === "requires_semantic_review" ? validation.candidate : fallback;
+  const outcome = fallback ? "fallback_requires_review" : reason === "provider_failed" ? "provider_failure" : reason ?? "requires_semantic_review";
+  const diagnostics = !validation ? ["provider_failed"] : validation.outcome === "invalid" ? [validation.code] : [];
+  return { candidate, provenance: { outcome, diagnostics, provider: id,
+    actualModel: response.kind === "response" ? response.actualModel : null,
+    promptVersion: prompt.version, validationPolicyVersion: candidatePolicyVersion, fallbackReason: fallback ? reason : null,
+  } };
+}
+
+function persistenceError(error: { code: string; message: string }) {
+  if (error.code === "40001") {
+    return new GenerationStop(error.message === "Report generation context changed." ? "assignment_changed" : "revision_conflict");
+  }
+  if (error.code === "42501") return new GenerationStop("persistence_denied", 403);
+  if (["22023", "23502", "23503", "23505", "23514"].includes(error.code)) return new GenerationStop("persistence_constraint", 422);
+  if (["PGRST202", "57014", "XX000"].includes(error.code)) return new GenerationStop("persistence_failed", 503);
+  return new GenerationStop("persistence_uncertain", 503);
+}
+
 export async function runCandidateGeneration(
   db: Admin, client: Client, context: Context, body: unknown, scheduled: boolean, runtime?: CandidateRuntime,
 ) {
@@ -188,20 +239,25 @@ export async function runCandidateGeneration(
     if (request && request.versionId !== active.versionId) throw new GenerationStop("config_stale");
     const now = runtime.now();
     const window = weeklyWindow(now, active.weeklyDay, active.weeklyHourUtc);
-    if (scheduled && (now.getUTCDay() !== active.weeklyDay || now.getUTCHours() !== active.weeklyHourUtc)) return "not_due";
+    if (scheduled && (now.getUTCDay() !== active.weeklyDay || now.getUTCHours() !== active.weeklyHourUtc)) return { status: "not_due" };
 
     const selection = await selectReport(db, client, active, window, runtime);
     if (request) confirmPreviewFingerprint(request.fingerprint, selection.previewFingerprint);
-    if (selection.outcome === "empty") return "empty";
-    let candidate: string;
-    try {
-      candidate = await runtime.submit(JSON.stringify({ window: selection.window, presentation: selection.presentation, tasks: selection.tasks }));
-    } catch {
-      throw new GenerationStop("provider_failed", 502);
-    }
-    const validation = validateCandidate(candidate, selection);
-    if (validation.outcome === "invalid") throw new GenerationStop(`claim_${validation.code}`, 422);
-    return "candidate_requires_semantic_review";
+    if (selection.outcome === "empty") return { status: "empty" };
+    if (!compatibleEvidence(selection.tasks)) throw new GenerationStop("evidence_not_persistable", 422);
+    const expected = await expectedReviewTarget(db, active, selection);
+    if (expected !== null) throw new GenerationStop("review_target_exists");
+    const { candidate, provenance } = await generateProvenance(runtime.provider, selection);
+    const { data, error } = await db.rpc("persist_report_revision", {
+      p_client_id: active.clientId, p_expected_context: active,
+      p_window_start: selection.window.start, p_window_end: selection.window.end, p_expected_revision_id: expected,
+      p_mode: scheduled ? "scheduled" : "manual", p_candidate: candidate,
+      p_provenance: { ...provenance, ...(request ? { previewFingerprint: selection.previewFingerprint } : {}) },
+      p_evidence: selection.tasks,
+    }).then(response => response, () => { throw new GenerationStop("persistence_uncertain", 503); });
+    if (error) throw persistenceError(error);
+    if (!isReportUuid(data)) throw new GenerationStop("persistence_uncertain", 503);
+    return { status: provenance.outcome, revision_id: data };
   } catch (error) {
     if (error instanceof GenerationStop) throw error;
     throw new GenerationStop("candidate_failed", 503);

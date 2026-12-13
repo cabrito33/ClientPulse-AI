@@ -119,7 +119,9 @@ SQL
 
 check_scheduler
 mapfile -t migrations < <(find "$repo/supabase/migrations" -maxdepth 1 -name '*.sql' | LC_ALL=C sort)
-test "${#migrations[@]}" -eq 20
+test "${#migrations[@]}" -eq 21
+review_lookup="${migrations[20]}"
+test "$(basename "$review_lookup")" = 20261213214645_read_report_review_target.sql
 provenance="${migrations[19]}"
 test "$(basename "$provenance")" = 20261213211431_immutable_report_provenance.sql
 resolver="${migrations[18]}"
@@ -200,6 +202,7 @@ SQL
     db_sql < "$resolver"
     echo "Applying $(basename "$provenance") to preserved reports and settings"
     db_sql < "$provenance"
+    db_sql < "$review_lookup"
     snapshot_settings > "$stack/settings-after"
     cmp "$stack/settings-before" "$stack/settings-after"
     test "$(db_sql -Atc 'SELECT count(*) FROM public.report_config_versions')" = 2
@@ -218,6 +221,8 @@ if [[ "$mode" == clean ]]; then
   db_sql < "$resolver"
   echo "Applying $(basename "$provenance")"
   db_sql < "$provenance"
+  echo "Applying $(basename "$review_lookup")"
+  db_sql < "$review_lookup"
 fi
 
 if [[ "$mode" != upgrade-dirty ]]; then
@@ -282,6 +287,7 @@ const [before, after, tracked] = process.argv.slice(2).map(path => fs.readFileSy
 const relationship = /(foreignKeyName:\s*"report_config_current_agency_id_client_id_version_id_fkey"[^}]*?isOneToOne:\s*)(true|false)/;
 const resolver = /"?resolve_report_generation_context"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*Json\s*[;,]?\s*\}[;,]?/;
 const provenance = /"?persist_report_revision"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*string\s*[;,]?\s*\}[;,]?/;
+const reviewLookup = /"?read_report_review_target"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*Json\s*[;,]?\s*\}[;,]?/;
 for (const source of [after, tracked]) {
   const match = resolver.exec(source);
   const argumentsText = match?.[1].replace(/[\s;"']/g, "").split(",").filter(Boolean).join(",");
@@ -291,28 +297,28 @@ for (const source of [after, tracked]) {
     throw new Error("Missing typed generation RPC: " + source.slice(Math.max(location,0), location+230));
   }
 }
-const provenanceArgs = source => {
-  const args = provenance.exec(source)?.[1];
-  if (!args) throw new Error("Missing typed provenance RPC");
+const rpcArgs = (source, signature) => {
+  const args = signature.exec(source)?.[1];
+  if (!args) throw new Error("Missing typed provenance RPC: " + signature);
   return [...args.matchAll(/["']?(p_\w+)["']?\s*:\s*(\w+)(?:\s*\|\s*null)?/g)]
     .map(match => `${match[1]}:${match[2]}`).sort().join(",");
 };
-const actualProvenance = provenanceArgs(after);
-const expectedProvenance = provenanceArgs(tracked);
-if (actualProvenance !== expectedProvenance) {
-  throw new Error(`Generated provenance RPC signature differs: generated ${actualProvenance}; tracked ${expectedProvenance}`);
+for (const signature of [provenance, reviewLookup]) {
+  const actual = rpcArgs(after, signature);
+  const expected = rpcArgs(tracked, signature);
+  if (actual !== expected) throw new Error(`Generated RPC signature differs: generated ${actual}; tracked ${expected}`);
 }
 if (before.match(relationship)?.[2] !== "false" || tracked.match(relationship)?.[2] !== "true" ||
-    after.replace(resolver, "").replace(provenance, "").replace(/\s/g,"") !== before.replace(relationship, "$1true").replace(/\s/g,"")) {
+    after.replace(resolver, "").replace(provenance, "").replace(reviewLookup, "").replace(/\s/g,"") !== before.replace(relationship, "$1true").replace(/\s/g,"")) {
   throw new Error("Unexpected generated public type change");
 }
-console.log("PASS: regenerated types match the tracked relationship and both service RPCs with no other public change");
+console.log("PASS: regenerated types match the tracked relationship and service RPCs with no other public change");
 JS
   # Emit only the newly generated public type declarations, never row data.
   node - "$stack/types.ts" <<'JS'
 const source = require("node:fs").readFileSync(process.argv[2], "utf8");
 for (const name of ["report_templates", "report_template_versions", "report_config_versions",
-                    "report_config_current", "save_report_template", "save_report_configuration", "persist_report_revision"]) {
+                    "report_config_current", "save_report_template", "save_report_configuration", "persist_report_revision", "read_report_review_target"]) {
   const match = new RegExp('(?:^|[\\s{;,])["\']?'+name+'["\']?\\s*:\\s*\\{').exec(source);
   if (!match) throw new Error("Missing declaration for " + name);
   const start = match.index + match[0].length - 1;
@@ -336,26 +342,53 @@ JS
     "$edge_test" "$stack/status.json" "$edge_auth" prepare)
   [[ "$generation_owner" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
   db_sql -v generation_owner="$generation_owner" < "$repo/supabase/tests/fixtures/generation_handler_fixture.sql"
-  snapshot_generation_side_effects() {
-    for table in public.reports public.report_tasks public.portal_tokens public.delivery_logs public.sprint_metrics \
-      public.report_templates public.report_template_versions public.report_config_versions public.report_config_current \
-      public.clients public.audit_logs report_assignment_private.board_fields report_assignment_private.active_assignments; do
+  legacy_tables=(public.reports public.report_tasks public.portal_tokens public.delivery_logs public.sprint_metrics public.clients public.audit_logs)
+  private_tables=(report_provenance_private.windows report_provenance_private.revisions report_provenance_private.evidence \
+    report_provenance_private.claims report_provenance_private.claim_evidence)
+  settings_tables=(public.report_templates public.report_template_versions public.report_config_versions public.report_config_current \
+    report_assignment_private.board_fields report_assignment_private.active_assignments)
+  snapshot_tables() {
+    for table in "$@"; do
       db_sql -Atc "SELECT '$table', count(*) FROM $table; SELECT '$table', to_jsonb(t) FROM $table t ORDER BY to_jsonb(t);"
     done
   }
   run_generation_edge() {
-    deno run "${edge_options[@]}" --allow-read="$stack/status.json,$edge_auth" \
+    deno run "${edge_options[@]}" --allow-read="$stack/status.json,$edge_auth,$stack/assignment-release" \
+      --allow-write="$stack/generation-proof.json,$stack/assignment-ready" \
       --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY,SCHEDULED_FUNCTION_SECRET,NEXT_PUBLIC_APP_URL \
-      "$edge_test" "$stack/status.json" "$edge_auth" "$1"
+      "$edge_test" "$stack/status.json" "$edge_auth" "$1" "$stack"
   }
-  snapshot_generation_side_effects > "$stack/generation-before"
+  snapshot_tables "${legacy_tables[@]}" "${settings_tables[@]}" "${private_tables[@]}" > "$stack/generation-before"
   run_generation_edge preview
-  snapshot_generation_side_effects > "$stack/preview-after"
+  snapshot_tables "${legacy_tables[@]}" "${settings_tables[@]}" "${private_tables[@]}" > "$stack/preview-after"
   cmp "$stack/generation-before" "$stack/preview-after"
-  echo 'PASS: preview leaves 13 application tables unchanged, including reports, configuration, assignments and delivery'
+  echo 'PASS: preview leaves 18 application tables unchanged, including all five provenance tables'
+  snapshot_tables "${legacy_tables[@]}" > "$stack/legacy-before"
   run_generation_edge exercise
-  snapshot_generation_side_effects > "$stack/generation-after"
-  cmp "$stack/preview-after" "$stack/generation-after"
-  echo 'PASS: isolated generation leaves the same 13 application tables unchanged'
+  run_generation_edge assignment > "$stack/assignment-phase.log" 2>&1 &
+  edge_assignment_pid=$!
+  for _ in {1..100}; do
+    [[ -f "$stack/assignment-ready" ]] && break
+    kill -0 "$edge_assignment_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [[ ! -f "$stack/assignment-ready" ]]; then
+    cat "$stack/assignment-phase.log"
+    exit 1
+  fi
+  db_sql -v generation_owner="$generation_owner" <<'SQL'
+SELECT set_config('request.jwt.claim.sub', :'generation_owner', false);
+SELECT report_assignment_private.save_configuration(true, v.client_id,v.id,v.template_version_id,
+    v.language,v.tone,v.detail,v.weekly_day,v.weekly_hour_utc,v.project_id,v.selector_field_id,'reassigned-option')
+FROM public.report_config_current c JOIN public.report_config_versions v ON v.id=c.version_id
+WHERE c.client_id='b3100000-0000-4000-8000-000000000001';
+SQL
+  touch "$stack/assignment-release"
+  if ! wait "$edge_assignment_pid"; then cat "$stack/assignment-phase.log"; exit 1; fi
+  cat "$stack/assignment-phase.log"
+  db_sql -v fixture_proof="$(cat "$stack/generation-proof.json")" < "$repo/supabase/tests/report_generation_persistence_test.sql"
+  snapshot_tables "${legacy_tables[@]}" > "$stack/legacy-after"
+  cmp "$stack/legacy-before" "$stack/legacy-after"
+  echo 'PASS: isolated generation changes only its expected provenance and synthetic settings; legacy reports, tasks, portal, metrics, clients, audit and delivery remain unchanged'
 fi
 check_scheduler

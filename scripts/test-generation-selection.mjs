@@ -4,7 +4,7 @@ import { loadTypeScript, fakeDatabase } from "../tests/helpers/load-typescript.m
 import { getIsoWeekYear, findExistingWeekReport } from "../supabase/functions/_shared/idempotency.ts";
 import * as githubSelector from "../supabase/functions/_shared/github-selector.ts";
 import * as eligibility from "../supabase/functions/_shared/client-eligibility.ts";
-import * as claimValidator from "../supabase/functions/_shared/claim-validator.ts";
+import * as candidateProvenance from "../supabase/functions/_shared/candidate-provenance.ts";
 import { clock, windowEnd, windowStart, statusFieldId, secret, generationGitHub } from "../tests/fixtures/generation-github.mjs";
 import { syntheticCandidate } from "../tests/fixtures/structured-candidate.mjs";
 
@@ -19,6 +19,7 @@ const version = id => "d3200000-0000-4000-8000-00000000000" + (id === a ? "1" : 
 const nextVersion = "d3200000-0000-4000-8000-000000000003";
 const template = "d3300000-0000-4000-8000-000000000001";
 const dummy = "v1." + "0".repeat(64);
+const revision = index => "d3400000-0000-4000-8000-00000000000" + index;
 const requestPreview = (id = a) => ({ clientId: id, configVersionId: version(id), window: ref });
 const requestCandidate = (id = a, digest = dummy) => ({
   client_id: id, config_version_id: version(id), window: ref, preview_fingerprint: digest,
@@ -41,7 +42,9 @@ function setup(options = {}) {
   const scopeAgency = options.agencyId ?? agency;
   const scopedSettings = id => ({ ...settings(id), agency_id: scopeAgency });
   const captures = [];
-  const candidates = [];
+  const writes = [];
+  const targets = new Map();
+  const reads = [];
   const observed = { legacyFetches: 0, legacyAI: 0, email: 0, resolutions: 0, git: 0 };
   const db = fakeDatabase(c => {
     if (c.table === "clients") {
@@ -54,15 +57,26 @@ function setup(options = {}) {
     if (c.table === "reports") return { data: { id: "legacy-report" } };
     return { data: [] };
   });
-  db.rpc = (name, args) => {
-    assert.equal(name, "resolve_report_generation_context");
-    assert.equal(args.p_agency_id, scopeAgency);
+  db.rpc = async (name, args) => {
     assert.ok(ids.includes(args.p_client_id));
+    if (name === "persist_report_revision") {
+      writes.push(args);
+      if (options.persist) return options.persist();
+      const id = revision(writes.length);
+      if (["requires_semantic_review", "fallback_requires_review"].includes(args.p_provenance.outcome)) targets.set(args.p_client_id, id);
+      return { data: id };
+    }
+    assert.equal(args.p_agency_id, scopeAgency);
+    if (name === "read_report_review_target") {
+      reads.push(args);
+      return options.lookup ?? { data: { currentRevisionId: targets.get(args.p_client_id) ?? null } };
+    }
+    assert.equal(name, "resolve_report_generation_context");
     observed.resolutions++;
-    return Promise.resolve(options.resolve?.(args.p_client_id, observed.resolutions) ?? { data: active(args.p_client_id) });
+    return options.resolve?.(args.p_client_id, observed.resolutions) ?? { data: active(args.p_client_id) };
   };
   const pipeline = loadTypeScript("supabase/functions/_shared/report-generation.ts", {
-    "./github-selector.ts": githubSelector, "./client-eligibility.ts": eligibility, "./claim-validator.ts": claimValidator,
+    "./github-selector.ts": githubSelector, "./client-eligibility.ts": eligibility, "./candidate-provenance.ts": candidateProvenance,
     "./crypto.ts": { decryptPat: async () => "fixture-pat" },
   });
   const deps = {
@@ -92,20 +106,18 @@ function setup(options = {}) {
       fault: options.githubFault, empty: options.empty, titleA: options.titleA, cardA: options.cardA,
       transform: options.transform, observe: () => observed.git++,
     })(url, init),
-    submit: async json => {
-      captures.push(json);
+    provider: { id: "synthetic", requestedModel: "fixture/requested", submit: async request => {
+      captures.push(request);
       if (options.providerFails) throw Error(secret);
-      const candidate = (options.candidate ?? syntheticCandidate)(json);
-      candidates.push(candidate);
-      return candidate;
-    },
+      return { kind: "response", text: (options.candidate ?? syntheticCandidate)(request.input), actualModel: "fixture/actual" };
+    } },
   };
   const manual = loadTypeScript("supabase/functions/generate-report/index.ts", deps, globals).createManualHandler(runtime);
   const scheduled = loadTypeScript("supabase/functions/dispatch-scheduled-reports/index.ts", deps, globals).createScheduledHandler(runtime);
   const preview = loadTypeScript("supabase/functions/preview-report/index.ts", deps, globals).createPreviewHandler(runtime);
   const req = (handler, body, headers) => handler(new Request("http://fixture/", { method: "POST", headers, body: JSON.stringify(body) }));
   return {
-    captures, candidates, observed, db,
+    captures, reads, writes, observed, db,
     preview: (body = requestPreview(), headers = { Authorization: "Bearer fake-user" }) => req(preview, body, headers),
     manual: (body = requestCandidate(), headers = { Authorization: "Bearer fake-user" }) => req(manual, body, headers),
     scheduled: (body = {}, headers = { "X-Scheduled-Secret": "scheduler-fixture" }) => req(scheduled, body, headers),
@@ -128,60 +140,61 @@ async function getPreview(h, id = a, overrides = {}) {
 
 test("actual preview, manual and scheduled boundaries deliver equivalent scoped projections", async () => {
   const h = setup();
+  const previews = [];
   for (const id of ids) {
-    const count = h.captures.length;
     const preview = await getPreview(h, id);
-    assert.equal(h.captures.length, count, "preview never calls the provider");
+    previews.push(preview);
     assert.equal(preview.outcome, "eligible");
     assert.equal(preview.configVersionId, version(id));
     assert.equal(preview.templateVersionId, template);
     assert.equal(preview.eligibleTaskCount, 1);
     assert.match(preview.previewFingerprint, /^v1\.[a-f0-9]{64}$/);
     assert.doesNotMatch(JSON.stringify(preview), /SENTINEL|CARD_|agency-a|shared-board|opt-|fixture-pat|activeMappings|https:/);
-    const response = await h.manual(requestCandidate(id, preview.previewFingerprint));
-    assert.deepEqual(JSON.parse(h.captures[count]), {
-      presentation: preview.presentation, window: preview.window, tasks: preview.tasks,
-    });
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { status: "candidate_requires_semantic_review" });
-    assert.deepEqual(JSON.parse(h.candidates[count]).sections[0].claims, [{ text: "The task reduced incidents by 80%.", evidenceIds: ["task-1"] }]);
   }
+  assert.equal(h.reads.length + h.writes.length + h.captures.length, 0, "preview never touches persistence or the provider");
+  const manual = await h.manual(requestCandidate(a, previews[0].previewFingerprint));
+  assert.equal(manual.status, 200);
+  assert.deepEqual(await manual.json(), { status: "requires_semantic_review", revision_id: revision(1) });
   const response = await h.scheduled();
   const result = await response.json();
-  assert.deepEqual(result.details, ids.map(client_id => ({ client_id, status: "candidate_requires_semantic_review" })));
+  assert.deepEqual(result.details, [{ client_id: b, status: "requires_semantic_review", revision_id: revision(2) }]);
+  assert.deepEqual(result.errors, [{ client_id: a, error: "review_target_exists" }]);
   assert.equal(result.drafts_created, 0);
-  assert.deepEqual(h.captures.slice(0, 2), h.captures.slice(2));
-  assert.deepEqual(h.candidates.slice(0, 2), h.candidates.slice(2));
   for (const [index, title] of ["Client A work", "Client B work"].entries()) {
-    assert.deepEqual(JSON.parse(h.captures[index]), {
+    assert.deepEqual(JSON.parse(h.captures[index].input), {
       window: { start: windowStart, end: windowEnd }, presentation,
       tasks: [{ evidenceId: "task-1", title, status: "done" }],
     });
-    assert.doesNotMatch(h.captures[index], /SENTINEL|CARD_|agency-a|shared-board|opt-|fixture-pat|https:/);
+    assert.deepEqual(h.writes[index].p_evidence, previews[index].tasks);
+    assert.equal(h.writes[index].p_expected_revision_id, null);
+    assert.equal(h.writes[index].p_provenance.actualModel, "fixture/actual");
+    assert.equal(h.writes[index].p_provenance.promptVersion, h.captures[index].version);
+    assert.equal(h.writes[index].p_provenance.previewFingerprint, index ? undefined : previews[index].previewFingerprint);
+    assert.doesNotMatch(h.captures[index].input, /SENTINEL|CARD_|agency-a|shared-board|opt-|fixture-pat|https:/);
   }
   assertNoSideEffects(h);
 });
 
 for (const [label, candidate, code] of [
-  ["malformed provider JSON", () => "{" + secret, "claim_invalid_schema"],
-  ["forged provider authority", input => JSON.stringify({ ...JSON.parse(syntheticCandidate(input)), modelId: secret }), "claim_invalid_schema"],
-  ["absent references", input => syntheticCandidate(input).replace('"evidenceIds":["task-1"]', '"evidenceIds":[]'), "claim_missing_evidence"],
-  ["evidence outside the selected snapshot", input => syntheticCandidate(input).replace("task-1", "task-2"), "claim_unknown_evidence"],
+  ["malformed provider JSON", () => "{" + secret, "invalid_schema"],
+  ["forged provider authority", input => JSON.stringify({ ...JSON.parse(syntheticCandidate(input)), modelId: secret }), "invalid_schema"],
+  ["absent references", input => syntheticCandidate(input).replace('"evidenceIds":["task-1"]', '"evidenceIds":[]'), "missing_evidence"],
+  ["evidence outside the selected snapshot", input => syntheticCandidate(input).replace("task-1", "task-2"), "unknown_evidence"],
 ]) {
-  test(`actual isolated handlers reject ${label} without persistence or provider diagnostics`, async () => {
+  test(`actual isolated handlers use safe fallback after ${label}`, async () => {
     const h = setup({ candidate });
     const preview = await getPreview(h);
     const response = await h.manual(requestCandidate(a, preview.previewFingerprint));
-    assert.equal(response.status, 422);
-    assert.deepEqual(await response.json(), { code, error: code });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { status: "fallback_requires_review", revision_id: revision(1) });
     const scheduled = await (await h.scheduled()).json();
     assert.equal(scheduled.drafts_created, 0);
     assert.equal(scheduled.auto_sent, 0);
-    assert.equal(scheduled.errors.length, 2);
-    assert.ok(scheduled.errors.every(row => row.error === code));
+    assert.deepEqual(scheduled.errors, [{ client_id: a, error: "review_target_exists" }]);
     assert.doesNotMatch(JSON.stringify(scheduled), /SENTINEL|task-2|80%/);
-    assert.deepEqual(h.candidates, h.captures.map(candidate));
-    assert.equal(h.captures.length, 3);
+    assert.equal(h.captures.length, 2);
+    assert.ok(h.writes.every(write => write.p_provenance.diagnostics[0] === code && write.p_provenance.fallbackReason === "invalid_candidate"));
+    assert.doesNotMatch(JSON.stringify(h.writes), /SENTINEL|task-2|80%/);
     assertNoSideEffects(h);
   });
 }
@@ -223,19 +236,54 @@ for (const [name, options, code] of [
   ["invalid integration", { badIntegration: true }, "integration_unavailable"],
   ["incomplete board", { githubFault: "partial" }, "retrieval_failed"],
   ["unknown mapping option", { githubFault: "selector" }, "selection_invalid"],
-  ["provider failure", { providerFails: true }, "provider_failed"],
 ]) {
   test(name + " is safe on the preview and generation boundaries", async () => {
     const h = setup(options);
-    if (!options.providerFails) assert.deepEqual(await (await h.preview()).json(), { code });
-    const body = options.providerFails ? requestCandidate(a, (await getPreview(h)).previewFingerprint) : undefined;
-    const manual = await (await h.manual(body)).json();
+    assert.deepEqual(await (await h.preview()).json(), { code });
+    const manual = await (await h.manual()).json();
     const scheduled = await (await h.scheduled()).json();
     assert.equal(manual.code, code);
     assert.equal(scheduled.errors.length, 2);
     assert.ok(scheduled.errors.every(row => row.error === code));
     assert.doesNotMatch(JSON.stringify({ manual, scheduled }), /SENTINEL|fixture-pat|activeMappings/);
-    if (!options.providerFails) assert.equal(h.captures.length, 0);
+    assert.equal(h.captures.length, 0);
+    assertNoSideEffects(h);
+  });
+}
+
+for (const [label, lookup, code, status] of [
+  ["changed context during lookup", { error: { code: "40001", message: secret } }, "assignment_changed", 409],
+  ["read failure", { error: { code: "XX000", message: secret } }, "persistence_read_failed", 503],
+  ["inconsistent lookup response", { data: { currentRevisionId: secret } }, "persistence_context_unavailable", 503],
+  ["existing review target", { data: { currentRevisionId: revision(1) } }, "review_target_exists", 409],
+]) {
+  test(`pre-provider review lookup fails closed for ${label}`, async () => {
+    const h = setup({ lookup });
+    const preview = await getPreview(h);
+    const response = await h.manual(requestCandidate(a, preview.previewFingerprint));
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { code, error: code });
+    assert.equal(h.reads.length, 1);
+    assert.equal(h.captures.length + h.writes.length, 0);
+    assertNoSideEffects(h);
+  });
+}
+
+for (const [label, persist, code, status] of [
+  ["bad references", () => ({ error: { code: "23503", message: secret } }), "persistence_constraint", 422],
+  ["known database failure", () => ({ error: { code: "XX000", message: secret } }), "persistence_failed", 503],
+  ["lost database response", () => { throw Error(secret); }, "persistence_uncertain", 503],
+  ["inconsistent acknowledgement", () => ({ data: secret }), "persistence_uncertain", 503],
+]) {
+  test(`persistence reports ${label} without replaying the call`, async () => {
+    const h = setup({ persist });
+    const preview = await getPreview(h);
+    const response = await h.manual(requestCandidate(a, preview.previewFingerprint));
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { code, error: code });
+    assert.equal(h.captures.length, 1);
+    assert.equal(h.reads.length, 1);
+    assert.equal(h.writes.length, 1);
     assertNoSideEffects(h);
   });
 }

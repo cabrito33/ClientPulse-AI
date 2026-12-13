@@ -88,8 +88,8 @@ async function handleManual(req: Request, runtime?: CandidateRuntime) {
       throw new GenerationStop('managed_assignment_required');
     }
     if (!useLegacyGeneration(context)) {
-      const status = await runCandidateGeneration(adminClient, client, context, body, false, runtime);
-      return new Response(JSON.stringify({ status }), {
+      const result = await runCandidateGeneration(adminClient, client, context, body, false, runtime);
+      return new Response(JSON.stringify(result), {
         status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
