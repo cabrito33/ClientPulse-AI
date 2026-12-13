@@ -328,13 +328,16 @@ test('Pré-visualização · cancelamento, pedidos fora de ordem e títulos como
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
 });
 
-test('Pré-visualização · revisão desatualizada, gravação e conflito', async ({ page, request }) => {
+test('Pré-visualização · recarga e gravação serializadas, revisão desatualizada e conflito', async ({ page, request }) => {
   await request.post(`${fixture}/__test/reset`, { data: { preview: true } });
   await login(page, reportSettings());
   const preview = reportPreview(page);
   const tone = page.getByRole('combobox', { name: 'Tom', exact: true });
   const begin = () => preview.getByRole('button', { name: 'Pré-visualizar tarefas' }).click();
-  const save = () => page.getByRole('button', { name: 'Guardar configuração' }).click();
+  const saveButton = page.getByRole('button', { name: 'Guardar configuração' });
+  const templateButton = page.getByRole('button', { name: 'Criar revisão do modelo' });
+  const save = () => saveButton.click();
+  const gate = async (data: object = {}) => (await request.post(`${fixture}/__test/config-reload`, { data })).json();
   await begin();
   await expect(preview).toContainText('2 tarefas elegíveis');
   const concurrent = await request.post(`${fixture}/rest/v1/rpc/save_report_configuration`, { data: {
@@ -347,13 +350,22 @@ test('Pré-visualização · revisão desatualizada, gravação e conflito', asy
   await preview.getByRole('button', { name: 'Atualizar pré-visualização' }).click();
   await expect(preview.getByRole('alert')).toContainText('A configuração guardada mudou');
   await expect(preview).not.toContainText('Rever a navegação do catálogo');
+  await gate({ hold: true });
   await preview.getByRole('button', { name: 'Recarregar configuração' }).click();
+  await expect.poll(async () => (await gate()).waiting).toBe(true);
+  await expect(preview.locator('[aria-live="polite"]')).toContainText('A recarregar a configuração guardada');
+  await expect(saveButton).toBeDisabled({ timeout: 2000 });
+  await expect(templateButton).toBeDisabled();
+  await page.locator('form').filter({ has: saveButton }).dispatchEvent('submit');
+  await gate({ release: true });
   await expect(preview).toContainText('Pede uma pré-visualização');
   await expect(tone).toHaveValue('executive');
   await begin();
   await expect(preview).toContainText('Revisão 4');
   await expect(preview).toContainText('Inglês · Formal · Detalhado');
   const state = async () => (await (await request.get(`${fixture}/__test/state`)).json());
+  expect((await state()).tables.report_config_versions).toHaveLength(3);
+  expect((await state()).tables.report_template_versions).toHaveLength(1);
   expect((await state()).previewRequests.map((row: { body: { configVersionId: string } }) => row.body.configVersionId))
     .toEqual([configId, configId, latest]);
 
@@ -375,5 +387,12 @@ test('Pré-visualização · revisão desatualizada, gravação e conflito', asy
   await begin();
   await expect(preview).toContainText('Revisão 6');
   await expect(preview).toContainText('Inglês · Formal · Detalhado');
+  await templateButton.click();
+  await expect(page.getByText('Revisão do modelo criada.', { exact: false })).toBeVisible();
+  await save();
+  await expect(page.getByText('Configuração v7 guardada.')).toBeVisible();
+  await begin();
+  await expect(preview).toContainText('Revisão 7');
+  await expect(preview).toContainText('Revisão 3');
   expect((await state()).functionCalls.every((fn: string) => fn === 'preview-report')).toBe(true);
 });

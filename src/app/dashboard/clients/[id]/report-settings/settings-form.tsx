@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { defaults, options, orderedSections, sectionNames, sections, type Current, type Presentation,
   type Section, type Template } from "@/lib/report-settings";
@@ -16,6 +16,7 @@ const errors: Record<string, string> = {
   invalid: "Revê o modelo, a ordem das secções e as opções selecionadas.",
   error: "Não foi possível guardar. As alterações continuam no formulário.",
 };
+type SettingsOperation = "reload" | "save" | null;
 
 export function SettingsForm({ id, name, templates: initialTemplates, initial }: {
   id: string; name: string; templates: Template[]; initial: Current | null;
@@ -26,7 +27,8 @@ export function SettingsForm({ id, name, templates: initialTemplates, initial }:
   const [selected, setSelected] = useState(initialTemplate?.id ?? "");
   const [values, setValues] = useState<Presentation>(initial ?? defaults);
   const [order, setOrder] = useState<Section[]>(initialTemplate?.sections ?? sections);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<SettingsOperation>(null);
+  const operation = useRef<SettingsOperation>(null);
   const [previewReset, setPreviewReset] = useState(0);
   const [message, setMessage] = useState({ text: "", error: false });
   const [conflict, setConflict] = useState<{ saved: Current | null; templates: Template[] } | null>(null);
@@ -36,7 +38,15 @@ export function SettingsForm({ id, name, templates: initialTemplates, initial }:
   const dirty = Boolean(saved && (selected !== saved.template_version_id || orderChanged ||
     values.language !== saved.language || values.tone !== saved.tone || values.detail !== saved.detail));
 
+  function setOperation(next: SettingsOperation) {
+    // Reserve the operation synchronously, including events fired before React updates the form.
+    operation.current = next;
+    setPending(next);
+  }
+
   async function reloadSaved(): Promise<PreviewCode | null> {
+    if (operation.current || conflict) return "unavailable";
+    setOperation("reload");
     try {
       const current = await readReportSettings(id);
       if (current.status !== "ok") return current.status === "denied" ? "not_found" : "unavailable";
@@ -45,6 +55,8 @@ export function SettingsForm({ id, name, templates: initialTemplates, initial }:
       return null;
     } catch {
       return "unavailable";
+    } finally {
+      setOperation(null);
     }
   }
 
@@ -63,14 +75,14 @@ export function SettingsForm({ id, name, templates: initialTemplates, initial }:
   }
 
   async function save(kind: "template" | "config") {
-    if (pending || conflict) return;
+    if (operation.current || conflict) return;
     if (!orderedSections(order) || (kind === "config" && (!selected || orderChanged))) {
       setMessage({ text: errors.invalid, error: true });
       return;
     }
     const presentation = { language: values.language, tone: values.tone, detail: values.detail };
     if (kind === "config") setPreviewReset(value => value + 1);
-    setPending(true);
+    setOperation("save");
     setMessage({ text: "", error: false });
     try {
       if (kind === "template") {
@@ -90,7 +102,7 @@ export function SettingsForm({ id, name, templates: initialTemplates, initial }:
     } catch {
       setMessage({ text: errors.error, error: true });
     } finally {
-      setPending(false);
+      setOperation(null);
     }
   }
 
@@ -98,7 +110,7 @@ export function SettingsForm({ id, name, templates: initialTemplates, initial }:
     <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
       <form className="rounded-2xl border border-line bg-surface p-4 sm:p-5"
         onSubmit={event => { event.preventDefault(); void save("config"); }}>
-        <fieldset disabled={pending || Boolean(conflict)} className="min-w-0 space-y-4">
+        <fieldset disabled={Boolean(pending || conflict)} className="min-w-0 space-y-4">
           <legend className="font-display text-xl text-ink">Definições do cliente</legend>
           <label className="block space-y-1.5 text-sm font-medium">
             <span>Revisão do modelo</span>
@@ -144,7 +156,7 @@ export function SettingsForm({ id, name, templates: initialTemplates, initial }:
           </div>
           {orderChanged && <p className="text-sm text-muted">Guarda as secções numa revisão do modelo antes de as associar ao cliente.</p>}
         </fieldset>
-        {pending && <p role="status" className="mt-4 text-sm">A guardar…</p>}
+        {pending === "save" && <p role="status" className="mt-4 text-sm">A guardar…</p>}
         {message.text && <p role={message.error ? "alert" : "status"} className="mt-4 text-sm font-medium">{message.text}</p>}
         {conflict && <div className="mt-4 space-y-2 rounded-lg border border-line-strong bg-sand p-3 text-sm">
           <p role="alert">A configuração mudou enquanto editavas. Revê a versão atual ao lado antes de continuar.</p>
@@ -156,7 +168,7 @@ export function SettingsForm({ id, name, templates: initialTemplates, initial }:
       </form>
       <div className="min-w-0 space-y-5">
         <ReportPreview key={`${saved?.id ?? "none"}:${previewReset}`} id={id} name={name} saved={saved} template={savedTemplate}
-          dirty={dirty} blocked={pending || Boolean(conflict)} reload={reloadSaved} />
+          dirty={dirty} blocked={pending === "save" || Boolean(conflict)} reload={reloadSaved} />
         <SavedExample saved={conflict ? conflict.saved : saved} template={conflict
           ? conflict.templates.find(item => item.id === conflict.saved?.template_version_id) : savedTemplate} />
       </div>

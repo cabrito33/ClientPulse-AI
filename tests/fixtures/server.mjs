@@ -69,6 +69,11 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/__test/reset') { reset(body); return send({ ok: true }); }
   if (url.pathname === '/__test/state') return send({ tables, functionCalls, previewRequests });
   if (url.pathname === '/__test/config-race') { scenario.configRace = true; return send({ ok: true }); }
+  if (url.pathname === '/__test/config-reload') {
+    if (body.hold) scenario.holdConfigReload = true;
+    if (body.release) scenario.releaseConfigReload?.();
+    return send({ waiting: Boolean(scenario.releaseConfigReload) });
+  }
   if (url.pathname === '/__test/preview-next') { scenario.previewNext = body; return send({ ok: true }); }
   if (url.pathname === '/__test/preview-release') { previewGates.get(body.sequence)?.(); return send({ ok: true }); }
   if (url.pathname === '/health') return send({ ok: true });
@@ -86,7 +91,8 @@ const server = http.createServer(async (req, res) => {
     const state = body.p_token === ids.expired ? 'expired' : body.p_token === ids.revoked ? 'revoked' : body.p_token === ids.token ? 'valid' : 'not_found';
     if (fn === 'save_report_template') {
       const family = body.p_template_id ?? randomUUID();
-      const revision = tables.report_template_versions.filter(row => row.template_id === family).length + 1;
+      const revisions = tables.report_template_versions.filter(row => row.template_id === family).map(row => row.revision);
+      const revision = Math.max(0, ...revisions) + 1;
       const row = { id: randomUUID(), agency_id: ids.agency, template_id: family, revision, sections: body.p_sections,
         language: body.p_language, detail: body.p_detail, tone: body.p_tone };
       tables.report_template_versions.push(row);
@@ -174,6 +180,15 @@ const server = http.createServer(async (req, res) => {
     const table = url.pathname.split('/').at(-1);
     if (!(table in tables)) return send({ message: 'Unexpected table' }, 500);
     let rows = tables[table].filter(r => matches(r, url.searchParams));
+    if (table === 'report_template_versions' && req.method === 'GET' && scenario.holdConfigReload) {
+      const state = scenario;
+      state.holdConfigReload = false;
+      await new Promise(resolve => {
+        const release = () => { clearTimeout(timer); delete state.releaseConfigReload; resolve(); };
+        const timer = setTimeout(release, 15000);
+        state.releaseConfigReload = release;
+      });
+    }
     if (req.method === 'POST') {
       const additions = (Array.isArray(body) ? body : [body]).map(r => table === 'clients' ? { ...makeClient(), ...r } : r);
       const conflict = url.searchParams.get('on_conflict')?.split(',');
