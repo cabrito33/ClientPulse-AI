@@ -269,8 +269,16 @@ if [[ "$mode" == clean ]]; then
 const fs = require("node:fs");
 const [before, after, tracked] = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8"));
 const relationship = /(foreignKeyName:\s*"report_config_current_agency_id_client_id_version_id_fkey"[^}]*?isOneToOne:\s*)(true|false)/;
-const resolver = /"?resolve_report_generation_context"?\s*:\s*\{\s*Args:\s*\{\s*p_agency_id:\s*string[;,]?\s*p_client_id:\s*string[;,]?\s*\}[;,]?\s*Returns:\s*Json[;,]?\s*\}[;,]?/;
-if (!resolver.test(after) || !resolver.test(tracked)) throw new Error("Missing typed generation RPC");
+const resolver = /"?resolve_report_generation_context"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*Json\s*[;,]?\s*\}[;,]?/;
+for (const source of [after, tracked]) {
+  const match = resolver.exec(source);
+  const argumentsText = match?.[1].replace(/[\s;"']/g, "").split(",").filter(Boolean).join(",");
+  if (!match || !["p_agency_id:string,p_client_id:string", "p_client_id:string,p_agency_id:string",
+    "p_agency_id:stringp_client_id:string", "p_client_id:stringp_agency_id:string"].includes(argumentsText)) {
+    const location = source.indexOf("resolve_report_generation_context");
+    throw new Error("Missing typed generation RPC: " + source.slice(Math.max(location,0), location+230));
+  }
+}
 if (before.match(relationship)?.[2] !== "false" || tracked.match(relationship)?.[2] !== "true" ||
     after.replace(resolver, "").replace(/\s/g,"") !== before.replace(relationship, "$1true").replace(/\s/g,"")) {
   throw new Error("Unexpected generated public type change");
