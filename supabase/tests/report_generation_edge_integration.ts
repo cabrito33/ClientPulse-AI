@@ -1,38 +1,47 @@
 import { deepStrictEqual, strictEqual } from "node:assert";
 import { clock, generationGitHub, statusFieldId, windowEnd, windowStart } from "../../tests/fixtures/generation-github.mjs";
 
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = JSON.parse(await Deno.readTextFile(Deno.args[0]));
+const [statusFile, authFile, phase] = Deno.args;
+const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = JSON.parse(await Deno.readTextFile(statusFile));
 strictEqual(API_URL, "http://127.0.0.1:54321");
 if (!ANON_KEY || !SERVICE_ROLE_KEY) throw new Error("Missing isolated stack credentials");
+
+async function createSignedInFixture() {
+  const email = crypto.randomUUID() + "@example.test";
+  const password = crypto.randomUUID() + "!Aa1";
+  const created = await fetch(API_URL + "/auth/v1/admin/users", {
+    method: "POST",
+    headers: { apikey: SERVICE_ROLE_KEY, Authorization: "Bearer " + SERVICE_ROLE_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password, email_confirm: true }),
+  });
+  strictEqual(created.ok, true, "create synthetic Auth user");
+  const user = await created.json();
+  const response = await fetch(API_URL + "/auth/v1/token?grant_type=password", {
+    method: "POST",
+    headers: { apikey: ANON_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  strictEqual(response.ok, true, "real synthetic Auth sign-in");
+  const session = await response.json();
+  strictEqual(session.user.id, user.id);
+  strictEqual(typeof session.access_token, "string");
+  return { id: user.id as string, token: session.access_token as string };
+}
+
+if (phase === "prepare") {
+  const owner = await createSignedInFixture();
+  const outsider = await createSignedInFixture();
+  await Deno.writeTextFile(authFile, JSON.stringify({ owner: owner.token, outsider: outsider.token }));
+  console.log(owner.id);
+  Deno.exit(0);
+}
+strictEqual(phase, "exercise");
+const { owner, outsider } = JSON.parse(await Deno.readTextFile(authFile));
 Deno.env.set("SUPABASE_URL", API_URL);
 Deno.env.set("SUPABASE_ANON_KEY", ANON_KEY);
 Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", SERVICE_ROLE_KEY);
 Deno.env.set("SCHEDULED_FUNCTION_SECRET", "synthetic-scheduler");
-
-async function passwordSignIn(id: string) {
-  const password = crypto.randomUUID() + "!Aa1";
-  const updated = await fetch(API_URL + "/auth/v1/admin/users/" + id, {
-    method: "PUT",
-    headers: { apikey: SERVICE_ROLE_KEY, Authorization: "Bearer " + SERVICE_ROLE_KEY, "Content-Type": "application/json" },
-    body: JSON.stringify({ password, email_confirm: true }),
-  });
-  strictEqual(updated.ok, true, "fixture password update");
-  const user = await updated.json();
-  const response = await fetch(API_URL + "/auth/v1/token?grant_type=password", {
-    method: "POST",
-    headers: { apikey: ANON_KEY, "Content-Type": "application/json" },
-    body: JSON.stringify({ email: user.email, password }),
-  });
-  strictEqual(response.ok, true, "real synthetic Auth sign-in");
-  const session = await response.json();
-  strictEqual(session.user.id, id);
-  strictEqual(typeof session.access_token, "string");
-  return session.access_token as string;
-}
-
-const owner = await passwordSignIn("a3000000-0000-4000-8000-000000000001");
-const outsider = await passwordSignIn("a3000000-0000-4000-8000-000000000002");
-const ids = ["a3100000-0000-4000-8000-000000000001", "a3100000-0000-4000-8000-000000000002"];
+const ids = ["b3100000-0000-4000-8000-000000000001", "b3100000-0000-4000-8000-000000000002"];
 
 // Import the actual deployed modules without listening on their default ports.
 Object.defineProperty(Deno, "serve", { configurable: true, value: () => undefined });
