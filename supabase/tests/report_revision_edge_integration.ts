@@ -1,5 +1,6 @@
 import { deepStrictEqual, match, strictEqual } from "node:assert";
 import { createRevisionReviewHandler } from "../functions/_shared/review-revision.ts";
+import { candidatePolicyVersion } from "../functions/_shared/candidate-provenance.ts";
 import type { Candidate } from "../functions/_shared/claim-validator.ts";
 
 type Generated = { id: string; revisionId: string; status: string; window: { start: string; end: string } };
@@ -104,6 +105,7 @@ deepStrictEqual(afterSame.deliverable, original.deliverable);
 deepStrictEqual(afterSame.evidence, original.evidence);
 deepStrictEqual(afterSame.generation, original.generation);
 strictEqual(afterSame.correction.actorId, actor);
+strictEqual(afterSame.correction.validationPolicyVersion, candidatePolicyVersion);
 strictEqual(afterSame.predecessorId, b.revisionId);
 await invoke(save(b, b.revisionId, equivalent), 409, ownerHeader, "revision_conflict");
 const originalAgain = await invoke({ ...read(b), revisionId: b.revisionId });

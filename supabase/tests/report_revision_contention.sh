@@ -40,7 +40,7 @@ echo 'PASS: one correction committed and the losing transaction returned SQLSTAT
 # A valid local ID from another revision cannot be copied into the current snapshot.
 db_sql -c "SELECT public.persist_report_revision('$edit_client',
   public.resolve_report_generation_context('$provenance_agency','$edit_client'),
-  '2026-11-23 09:00+00','2026-11-30 09:00+00',NULL,'scheduled',
+  '2026-03-02 09:00+00','2026-03-09 09:00+00',NULL,'scheduled',
   '{\"outcome\":\"requires_semantic_review\",\"provider\":\"synthetic\",\"promptVersion\":\"fixture-v1\",\"validationPolicyVersion\":\"cp2-claims-pg-v1\"}',
   '[{\"evidenceId\":\"task-9\",\"title\":\"Different revision only\",\"status\":\"done\"}]',
   '{\"sections\":[{\"type\":\"done\",\"claims\":[]}]}');" >/dev/null
