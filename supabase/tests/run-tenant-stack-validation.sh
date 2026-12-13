@@ -294,10 +294,14 @@ for (const source of [after, tracked]) {
 const provenanceArgs = source => {
   const args = provenance.exec(source)?.[1];
   if (!args) throw new Error("Missing typed provenance RPC");
-  return [...args.matchAll(/(\w+)\s*:\s*(Json|string)(?:\s*\|\s*null)?/g)]
+  return [...args.matchAll(/["']?(p_\w+)["']?\s*:\s*(\w+)(?:\s*\|\s*null)?/g)]
     .map(match => `${match[1]}:${match[2]}`).sort().join(",");
 };
-if (provenanceArgs(after) !== provenanceArgs(tracked)) throw new Error("Generated provenance RPC signature differs");
+const actualProvenance = provenanceArgs(after);
+const expectedProvenance = provenanceArgs(tracked);
+if (actualProvenance !== expectedProvenance) {
+  throw new Error(`Generated provenance RPC signature differs: generated ${actualProvenance}; tracked ${expectedProvenance}`);
+}
 if (before.match(relationship)?.[2] !== "false" || tracked.match(relationship)?.[2] !== "true" ||
     after.replace(resolver, "").replace(provenance, "").replace(/\s/g,"") !== before.replace(relationship, "$1true").replace(/\s/g,"")) {
   throw new Error("Unexpected generated public type change");
