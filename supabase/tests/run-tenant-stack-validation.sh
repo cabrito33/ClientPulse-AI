@@ -257,7 +257,7 @@ if [[ "$mode" == clean ]]; then
   node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" assignments
   source "$repo/supabase/tests/report_assignment_concurrency.sh"
   supabase gen types --lang typescript --schema public --workdir "$stack" > "$stack/types.ts"
-  cmp "$stack/pre-assignment-types.ts" "$stack/types.ts"
+  diff -u "$stack/pre-assignment-types.ts" "$stack/types.ts"
   echo 'PASS: regenerated public TypeScript contract is byte-for-byte unchanged'
   # Emit only the newly generated public type declarations, never row data.
   node - "$stack/types.ts" <<'JS'
