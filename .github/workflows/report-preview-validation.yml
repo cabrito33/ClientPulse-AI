@@ -1,0 +1,30 @@
+name: Phase 2D.2 disposable Supabase
+
+on:
+  push:
+    branches:
+      - feat/cp2-03-report-preview
+    paths:
+      - .github/workflows/report-preview-validation.yml
+      - supabase/**
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Supabase (clean)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned local CLI tools
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cp2-cli" --no-audit --no-fund supabase@3.6.0 deno@2.9.9
+          echo "$RUNNER_TEMP/cp2-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Run existing Auth and PostgREST regressions
+        shell: bash
+        run: bash supabase/tests/run-tenant-stack-validation.sh clean
