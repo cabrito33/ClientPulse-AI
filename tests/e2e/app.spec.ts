@@ -157,9 +157,11 @@ test('Versioned settings reuse templates, reconcile conflicts and leave reports 
   await expect(example.getByRole('heading', { level: 4 })).toHaveText(['Next steps and decisions', 'What was completed']);
   await expect(example).toContainText('Here’s how the week went.');
   await expect(example.getByText('Example period:', { exact: false })).toHaveCount(2);
-  if (process.env.DP02_SCREENSHOTS) await page.screenshot({
-    path: `${process.env.DP02_SCREENSHOTS}/dp02-${info.project.name}.png`, fullPage: true,
-  });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+  if (process.env.DP02_SCREENSHOTS) {
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    await page.screenshot({ path: `${process.env.DP02_SCREENSHOTS}/dp02-${info.project.name}.png`, fullPage: true });
+  }
   await capture(page, 'report-settings', info);
   await page.reload();
   await expect(page.getByRole('combobox', { name: 'Tom', exact: true })).toHaveValue('casual');
