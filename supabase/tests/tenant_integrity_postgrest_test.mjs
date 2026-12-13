@@ -167,6 +167,47 @@ async function validate() {
     console.log("PASS: configuration Auth, RPC, stale initial write, RLS and direct write denial");
   }
 
+  if (process.argv[3] === "dp02") {
+    const save = (name, token, body) => request("/rest/v1/rpc/" + name, { method: "POST", token, body });
+    const create = { p_language: "en", p_tone: "formal", p_detail: "brief",
+      p_template_id: null, p_sections: ["next_steps", "done"] };
+    const template = expectOk("Owner template", await save("save_report_template", owner, create));
+    const foreign = expectOk("Other agency template", await save("save_report_template", outsider, create));
+    const configure = args => save("save_report_configuration", owner, args);
+    const original = { p_client_id: client.id, p_template_version_id: template, p_expected_version_id: null,
+      p_language: "pt", p_tone: "casual", p_detail: "detailed", p_weekly_day: 5, p_weekly_hour_utc: 9 };
+    const reports = () => request("/rest/v1/reports?select=id,status,summary_done,summary_blockers,summary_next_steps", { token: owner });
+    const before = expectOk("Historical reports before settings writes", await reports());
+    assert.equal((await save("save_report_configuration", outsider, original)).status, 403);
+    assert.equal((await save("save_report_configuration", anonKey, original)).ok, false);
+    assert.equal((await configure({ ...original, p_template_version_id: foreign })).status, 403);
+    assert.equal((await configure({ ...original, p_tone: "arbitrary" })).data.code, "23514");
+    const first = expectOk("Save first revision", await configure(original));
+    const siblingVersion = expectOk("Reuse exact template", await configure({ ...original, p_client_id: sibling.id }));
+    const second = expectOk("Append a configuration", await configure({ ...original, p_expected_version_id: first, p_language: "en" }));
+    assert.notEqual(first, second);
+    assert.equal((await configure({ ...original, p_expected_version_id: first })).data.code, "40001");
+    const path = "/rest/v1/report_config_versions?select=id,revision,language,tone,detail,template_version_id";
+    assert.deepEqual(expectOk("Foreign configuration reads", await request(path, { token: outsider })), []);
+    assert.deepEqual(expectOk("Foreign template reads", await request("/rest/v1/report_template_versions?id=eq." + template,
+      { token: outsider })), []);
+    const rows = expectOk("Unchanged versions", await request(path, { token: owner }));
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows.find(item => item.id === first), { id: first, revision: 1, language: "pt",
+      tone: "casual", detail: "detailed", template_version_id: template });
+    assert.equal(rows.find(item => item.id === second)?.revision, 2);
+    assert.equal(rows.find(item => item.id === siblingVersion)?.template_version_id, template);
+    const stored = expectOk("Pinned template", await request("/rest/v1/report_template_versions?id=eq." + template,
+      { token: owner }))[0];
+    const replacement = expectOk("Append template revision", await save("save_report_template", owner,
+      { ...create, p_template_id: stored.template_id, p_sections: ["blockers"] }));
+    assert.notEqual(replacement, template);
+    assert.deepEqual(stored.sections, ["next_steps", "done"]);
+    assert.equal(stored.language, "en");
+    assert.deepEqual(expectOk("Historical reports are unchanged", await reports()), before);
+    console.log("PASS: DP-02 real Auth and PostgREST owner scope, invalid input, exact reuse, appends, CAS and historical content");
+  }
+
   // PostgrestQueryBuilder.select removes whitespace outside quoted identifiers.
   const route = "/rest/v1/reports?" + new URLSearchParams({
     select: projection.replace(/\s+(?=(?:[^"]*"[^"]*")*[^"]*$)/g, ""),
