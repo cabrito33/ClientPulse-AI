@@ -284,6 +284,41 @@ async function validate() {
     console.log("PASS: real Auth/PostgREST isolates the resolver, preserves legacy and saved-intent routes, and restricts active context");
   }
 
+  if (process.argv[3] === "provenance") {
+    const activeId = "a3100000-0000-4000-8000-000000000001";
+    const service = { key: adminKey, token: adminKey };
+    const [active] = expectOk("Read disposable bound client", await request("/rest/v1/clients?select=agency_id&id=eq." + activeId, service));
+    const context = expectOk("Resolve bound provenance fixture", await request("/rest/v1/rpc/resolve_report_generation_context", {
+      ...service, method: "POST", body: { p_client_id: activeId, p_agency_id: active.agency_id },
+    }));
+    const call = (body, identity = service) => request("/rest/v1/rpc/persist_report_revision", { ...identity, method: "POST", body });
+    const body = {
+      p_client_id: activeId, p_expected_context: context, p_expected_revision_id: null,
+      p_window_start: "2026-11-23T09:00:00Z", p_window_end: "2026-11-30T09:00:00Z", p_mode: "scheduled",
+      p_provenance: { outcome: "requires_semantic_review", provider: "synthetic", promptVersion: "http-fixture-v1", validationPolicyVersion: "fixture-v1" },
+      p_evidence: [{ evidenceId: "task-1", title: "Synthetic scoped evidence", status: "done" }],
+      p_candidate: { sections: [{ type: "done", claims: [{ text: "Synthetic scoped claim", evidenceIds: ["task-1"] }] }] },
+    };
+    for (const token of [owner, outsider, anonKey]) {
+      assert.equal((await call(body, { token })).ok, false);
+      assert.equal((await call({ ...body, p_client_id: client.id }, { token })).ok, false);
+    }
+    for (const identity of [{ token: owner }, { token: outsider }, { token: anonKey }, service]) {
+      for (const table of ["revisions", "evidence", "claims", "claim_evidence"]) {
+        assert.equal((await request("/rest/v1/" + table, { ...identity, schema: "report_provenance_private" })).ok, false);
+        assert.equal((await request("/rest/v1/" + table, { ...identity, schema: "report_provenance_private", method: "POST", body: {} })).ok, false);
+      }
+    }
+    const revision = expectOk("Service-role atomic append", await call(body));
+    assert.match(revision, /^[a-f0-9-]{36}$/);
+    const failed = await call({ ...body, p_expected_revision_id: revision,
+      p_candidate: { sections: [{ type: "done", claims: [{ text: "CONFIDENTIAL_SENTINEL", evidenceIds: ["task-42"] }] }] },
+    });
+    assert.equal(failed.data?.code, "23503");
+    assert.doesNotMatch(JSON.stringify(failed.data), /CONFIDENTIAL_SENTINEL|task-42|Synthetic scoped evidence/);
+    console.log("PASS: actual Auth/PostgREST role denial, service append, sanitized FK failure and private provenance schema");
+  }
+
   // PostgrestQueryBuilder.select removes whitespace outside quoted identifiers.
   const route = "/rest/v1/reports?" + new URLSearchParams({
     select: projection.replace(/\s+(?=(?:[^"]*"[^"]*")*[^"]*$)/g, ""),

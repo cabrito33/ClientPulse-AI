@@ -119,7 +119,9 @@ SQL
 
 check_scheduler
 mapfile -t migrations < <(find "$repo/supabase/migrations" -maxdepth 1 -name '*.sql' | LC_ALL=C sort)
-test "${#migrations[@]}" -eq 19
+test "${#migrations[@]}" -eq 20
+provenance="${migrations[19]}"
+test "$(basename "$provenance")" = 20261213211431_immutable_report_provenance.sql
 resolver="${migrations[18]}"
 test "$(basename "$resolver")" = 20261213190724_resolve_report_generation_context.sql
 assignment="${migrations[17]}"
@@ -196,6 +198,8 @@ SQL
     echo "Applying $(basename "$assignment") to saved historical intent"
     db_sql < "$assignment"
     db_sql < "$resolver"
+    echo "Applying $(basename "$provenance") to preserved reports and settings"
+    db_sql < "$provenance"
     snapshot_settings > "$stack/settings-after"
     cmp "$stack/settings-before" "$stack/settings-after"
     test "$(db_sql -Atc 'SELECT count(*) FROM public.report_config_versions')" = 2
@@ -212,11 +216,14 @@ if [[ "$mode" == clean ]]; then
   db_sql < "$assignment"
   echo "Applying $(basename "$resolver")"
   db_sql < "$resolver"
+  echo "Applying $(basename "$provenance")"
+  db_sql < "$provenance"
 fi
 
 if [[ "$mode" != upgrade-dirty ]]; then
   test "$(db_sql -Atc 'SELECT count(*) FROM report_assignment_private.active_assignments')" = 0
   test "$(db_sql -Atc 'SELECT count(*) FROM report_assignment_private.board_fields')" = 0
+  test "$(db_sql -Atc 'SELECT count(*) FROM report_provenance_private.revisions')" = 0
   echo 'PASS: no implicit enrollment or approved field created'
   db_sql <<'SQL'
 DO $check$
@@ -248,6 +255,8 @@ SQL
       "$repo/supabase/tests/report_assignment_test.sql"; echo 'ROLLBACK;'; } | db_sql
   { echo 'BEGIN;'; cat "$repo/supabase/tests/fixtures/report_assignment_fixture.sql" \
       "$repo/supabase/tests/report_generation_context_test.sql"; echo 'ROLLBACK;'; } | db_sql
+  { echo 'BEGIN;'; cat "$repo/supabase/tests/fixtures/report_assignment_fixture.sql" \
+      "$repo/supabase/tests/report_provenance_test.sql"; echo 'ROLLBACK;'; } | db_sql
   for suite in rls_isolation_test.sql tenant_integrity_test.sql tenant_integrity_update_test.sql config_versions_test.sql; do
     echo "Executing $suite"
     db_sql < "$repo/supabase/tests/$suite"
@@ -264,12 +273,15 @@ if [[ "$mode" == clean ]]; then
   node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" assignments
   source "$repo/supabase/tests/report_assignment_concurrency.sh"
   node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" resolver
+  source "$repo/supabase/tests/report_provenance_concurrency.sh"
+  node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" provenance
   supabase gen types --lang typescript --schema public --workdir "$stack" > "$stack/types.ts"
   node - "$stack/pre-assignment-types.ts" "$stack/types.ts" "$repo/src/types/database.types.ts" <<'JS'
 const fs = require("node:fs");
 const [before, after, tracked] = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8"));
 const relationship = /(foreignKeyName:\s*"report_config_current_agency_id_client_id_version_id_fkey"[^}]*?isOneToOne:\s*)(true|false)/;
 const resolver = /"?resolve_report_generation_context"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*Json\s*[;,]?\s*\}[;,]?/;
+const provenance = /"?persist_report_revision"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*string\s*[;,]?\s*\}[;,]?/;
 for (const source of [after, tracked]) {
   const match = resolver.exec(source);
   const argumentsText = match?.[1].replace(/[\s;"']/g, "").split(",").filter(Boolean).join(",");
@@ -279,17 +291,28 @@ for (const source of [after, tracked]) {
     throw new Error("Missing typed generation RPC: " + source.slice(Math.max(location,0), location+230));
   }
 }
+const provenanceArgs = source => {
+  const args = provenance.exec(source)?.[1];
+  if (!args) throw new Error("Missing typed provenance RPC");
+  return [...args.matchAll(/["']?(p_\w+)["']?\s*:\s*(\w+)(?:\s*\|\s*null)?/g)]
+    .map(match => `${match[1]}:${match[2]}`).sort().join(",");
+};
+const actualProvenance = provenanceArgs(after);
+const expectedProvenance = provenanceArgs(tracked);
+if (actualProvenance !== expectedProvenance) {
+  throw new Error(`Generated provenance RPC signature differs: generated ${actualProvenance}; tracked ${expectedProvenance}`);
+}
 if (before.match(relationship)?.[2] !== "false" || tracked.match(relationship)?.[2] !== "true" ||
-    after.replace(resolver, "").replace(/\s/g,"") !== before.replace(relationship, "$1true").replace(/\s/g,"")) {
+    after.replace(resolver, "").replace(provenance, "").replace(/\s/g,"") !== before.replace(relationship, "$1true").replace(/\s/g,"")) {
   throw new Error("Unexpected generated public type change");
 }
-console.log("PASS: regenerated types match the tracked relationship and generation RPC with no other public change");
+console.log("PASS: regenerated types match the tracked relationship and both service RPCs with no other public change");
 JS
   # Emit only the newly generated public type declarations, never row data.
   node - "$stack/types.ts" <<'JS'
 const source = require("node:fs").readFileSync(process.argv[2], "utf8");
 for (const name of ["report_templates", "report_template_versions", "report_config_versions",
-                    "report_config_current", "save_report_template", "save_report_configuration"]) {
+                    "report_config_current", "save_report_template", "save_report_configuration", "persist_report_revision"]) {
   const match = new RegExp('(?:^|[\\s{;,])["\']?'+name+'["\']?\\s*:\\s*\\{').exec(source);
   if (!match) throw new Error("Missing declaration for " + name);
   const start = match.index + match[0].length - 1;

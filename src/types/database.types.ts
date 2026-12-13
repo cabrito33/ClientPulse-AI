@@ -746,6 +746,20 @@ export interface Database {
       [_ in never]: never;
     };
     Functions: {
+      persist_report_revision: {
+        Args: {
+          p_candidate: Json;
+          p_client_id: string;
+          p_evidence: Json;
+          p_expected_context: Json;
+          p_expected_revision_id: string | null;
+          p_mode: string;
+          p_provenance: Json;
+          p_window_end: string;
+          p_window_start: string;
+        };
+        Returns: string;
+      };
       save_report_template: {
         Args: {
           p_detail: string;
