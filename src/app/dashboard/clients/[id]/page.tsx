@@ -80,6 +80,9 @@ export default async function ClientDetailPage({ params }: ClientPageProps) {
             <ArrowUpRight className="h-3.5 w-3.5" />
             Abrir portal do cliente
           </Link>
+          <Link href={`/dashboard/clients/${client.id}/report-settings`} className={buttonClass("secondary", "sm")}>
+            Configuração de relatórios
+          </Link>
           <RenewPortalLinkButton clientId={client.id} />
           <GenerateReportButton clientId={client.id} hasSentReportThisWeek={hasSentReportThisWeek} />
           {reports[0] && (

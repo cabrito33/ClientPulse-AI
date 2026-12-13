@@ -1,5 +1,6 @@
 // Local HTTP substitutes for Auth, PostgREST and Edge Functions. Never contacts providers.
 import http from 'node:http';
+import { randomUUID } from 'node:crypto';
 export const ids = {
   user: '11111111-1111-4111-8111-111111111111', agency: '22222222-2222-4222-8222-222222222222',
   client: '33333333-3333-4333-8333-333333333333', report: '44444444-4444-4444-8444-444444444444',
@@ -9,13 +10,15 @@ export const ids = {
 const timestamp = '2026-11-17T10:00:00Z';
 const user = { id: ids.user, aud: 'authenticated', role: 'authenticated', email: 'manager@example.test',
   app_metadata: { provider: 'email', providers: ['email'] }, user_metadata: { full_name: 'Test Manager' }, created_at: timestamp };
-let tables, scenario;
+let tables, scenario, functionCalls;
 function reset(options = {}) {
   scenario = options;
+  functionCalls = [];
   tables = {
     agencies: [{ id: ids.agency, user_id: ids.user, name: 'Test Agency', onboarding_started_at: null }],
     github_integrations: options.connected ? [{ id: 'integration', agency_id: ids.agency, github_username: 'fixture-user', is_valid: true }] : [],
     clients: options.seed ? [makeClient()] : [], reports: options.seed ? [makeReport('sent')] : [],
+    report_template_versions: [], report_config_current: [], report_config_versions: [],
     sprint_metrics: [], report_tasks: [], delivery_logs: [], portal_tokens: [], success_metrics: [],
   };
 }
@@ -46,7 +49,8 @@ const server = http.createServer(async (req, res) => {
   let text = ''; for await (const chunk of req) text += chunk;
   const body = text ? JSON.parse(text) : {};
   if (url.pathname === '/__test/reset') { reset(body); return send({ ok: true }); }
-  if (url.pathname === '/__test/state') return send({ tables });
+  if (url.pathname === '/__test/state') return send({ tables, functionCalls });
+  if (url.pathname === '/__test/config-race') { scenario.configRace = true; return send({ ok: true }); }
   if (url.pathname === '/health') return send({ ok: true });
   if (url.pathname === '/auth/v1/signup') return send({ ...user, email: body.email, identities: [] });
   if (url.pathname === '/auth/v1/token') {
@@ -60,6 +64,34 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/rest/v1/rpc/')) {
     const fn = url.pathname.split('/').at(-1);
     const state = body.p_token === ids.expired ? 'expired' : body.p_token === ids.revoked ? 'revoked' : body.p_token === ids.token ? 'valid' : 'not_found';
+    if (fn === 'save_report_template') {
+      const family = body.p_template_id ?? randomUUID();
+      const revision = tables.report_template_versions.filter(row => row.template_id === family).length + 1;
+      const row = { id: randomUUID(), agency_id: ids.agency, template_id: family, revision, sections: body.p_sections,
+        language: body.p_language, detail: body.p_detail, tone: body.p_tone };
+      tables.report_template_versions.push(row);
+      return send(row.id);
+    }
+    if (fn === 'save_report_configuration') {
+      let pointer = tables.report_config_current.find(row => row.client_id === body.p_client_id);
+      const old = tables.report_config_versions.find(row => row.id === pointer?.version_id);
+      if ((old?.id ?? null) !== body.p_expected_version_id) return send({ code: '40001' }, 409);
+      const row = { id: randomUUID(), agency_id: ids.agency, client_id: body.p_client_id, revision: (old?.revision ?? 0) + 1,
+        template_version_id: body.p_template_version_id, weekly_day: body.p_weekly_day, weekly_hour_utc: body.p_weekly_hour_utc,
+        language: body.p_language, tone: body.p_tone, detail: body.p_detail };
+      if (!pointer) {
+        pointer = { agency_id: ids.agency, client_id: body.p_client_id };
+        tables.report_config_current.push(pointer);
+      }
+      pointer.version_id = row.id;
+      if (scenario.configRace) row.tone = 'formal';
+      tables.report_config_versions.push(row);
+      if (scenario.configRace) {
+        scenario.configRace = false;
+        return send({ code: '40001', message: 'Stale configuration' }, 409);
+      }
+      return send(row.id);
+    }
     if (fn === 'check_portal_token_status') return send(state);
     if (fn === 'get_portal_data_by_token') return send(state === 'valid' && tables.clients.length ? { client: tables.clients[0], reports: tables.reports.filter(r => r.status === 'sent'), metrics: tables.sprint_metrics } : null);
     if (fn === 'record_portal_report_open') return send({ opened_at: timestamp });
@@ -68,6 +100,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname.startsWith('/functions/v1/')) {
     const fn = url.pathname.split('/').at(-1);
+    functionCalls.push(fn);
     if (fn === 'onboarding-chat') {
       tables.github_integrations = [{ github_username: 'fixture-user', is_valid: true }];
       return send({ reply: 'Ligação de teste validada. Seleciona o board.', github_status: { is_connected: true, username: 'fixture-user' } });
