@@ -13,6 +13,8 @@
 // 4. Fetching board cards/issues with metadata (title, status, assignees, labels)
 // ==============================================================================
 
+import { isSelectorQuery } from './github-selector-queries.ts';
+
 const GITHUB_GRAPHQL_ENDPOINT = 'https://api.github.com/graphql';
 
 /**
@@ -170,6 +172,7 @@ export function detectGitHubRateLimit(
 }
 
 export interface GraphQLRequestOptions {
+  signal?: AbortSignal;
   fetchFn?: typeof fetch;
   sleepFn?: (ms: number) => Promise<void>;
   maxRetries?: number;
@@ -272,6 +275,10 @@ export const FORBIDDEN_SOURCE_CODE_FIELDS: ReadonlySet<string> = new Set([
   'collaborators',
 ]);
 
+const SELECTOR_GRAPHQL_FIELDS: ReadonlySet<string> = new Set([
+  '__typename', 'ProjectV2FieldCommon', 'ProjectV2Item', 'type', 'project', 'optionId', 'totalCount',
+]);
+
 const GRAPHQL_KEYWORDS: ReadonlySet<string> = new Set([
   'query',
   'mutation',
@@ -323,17 +330,32 @@ export function validateGraphQLQuery(query: string): void {
   const tokens = sanitized.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) || [];
 
   // 3. Verify every identifier against allowlist & GraphQL keywords
+  const fixedSelectorQuery = isSelectorQuery(query);
   for (const token of tokens) {
     if (GRAPHQL_KEYWORDS.has(token)) {
       continue;
     }
 
-    if (!ALLOWED_GRAPHQL_FIELDS.has(token)) {
+    if (!ALLOWED_GRAPHQL_FIELDS.has(token) && !(fixedSelectorQuery && SELECTOR_GRAPHQL_FIELDS.has(token))) {
       throw new SecurityError(
         `Runtime security violation: Field or type '${token}' is not in the allowed ProjectV2 allowlist. Reading source code or unauthorized fields is strictly prohibited.`
       );
     }
   }
+}
+
+function duringRequest<T>(signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
+  if (!signal) return operation();
+  signal.throwIfAborted();
+  let onAbort: () => void;
+  return new Promise<T>((resolve, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return operation();
+    }).then(resolve, reject);
+  }).finally(() => signal.removeEventListener('abort', onAbort));
 }
 
 /**
@@ -352,7 +374,17 @@ export async function executeGitHubGraphQL(
   validateGraphQLQuery(query);
 
   const fetchFn = options?.fetchFn ?? fetch;
-  const sleepFn = options?.sleepFn ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const signal = options?.signal;
+  const wait = async (ms: number) => {
+    const sleep = options?.sleepFn;
+    if (sleep) return duringRequest(signal, () => sleep(ms));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await duringRequest(signal, () => new Promise<void>(resolve => { timer = setTimeout(resolve, ms); }));
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const nowFn = options?.nowFn ?? Date.now;
   const maxRetries = options?.maxRetries ?? 2;
   const maxTotalWaitMs = options?.maxTotalWaitMs ?? 20000;
@@ -361,7 +393,7 @@ export async function executeGitHubGraphQL(
   let attempt = 0;
 
   while (true) {
-    const response = await fetchFn(GITHUB_GRAPHQL_ENDPOINT, {
+    const response = await duringRequest(signal, () => fetchFn(GITHUB_GRAPHQL_ENDPOINT, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${pat.trim()}`,
@@ -369,7 +401,8 @@ export async function executeGitHubGraphQL(
         'User-Agent': 'ClientPulse-AI/1.0',
       },
       body: JSON.stringify({ query, variables }),
-    });
+      ...(signal && { signal }),
+    }));
 
     if (response.status === 401) {
       throw new Error('Invalid GitHub Personal Access Token (401 Bad Credentials).');
@@ -378,9 +411,10 @@ export async function executeGitHubGraphQL(
     let result: any = null;
     let rawText = '';
     try {
-      rawText = await response.text();
+      rawText = await duringRequest(signal, () => response.text());
       result = rawText ? JSON.parse(rawText) : null;
     } catch {
+      signal?.throwIfAborted();
       // not JSON
     }
 
@@ -412,10 +446,16 @@ export async function executeGitHubGraphQL(
         throw new GitHubRateLimitError();
       }
 
-      await sleepFn(waitMs);
+      await wait(waitMs);
       totalWaitMs += waitMs;
       attempt++;
       continue;
+    }
+
+    // Selector reads require a well-formed error envelope before trusting any partial data.
+    if (isSelectorQuery(query) && (!response.ok || !result || typeof result !== 'object' || Array.isArray(result) ||
+        ('errors' in result && (!Array.isArray(result.errors) || result.errors.length !== 0)))) {
+      throw new Error('Invalid selector GraphQL response.');
     }
 
     if (!response.ok) {
