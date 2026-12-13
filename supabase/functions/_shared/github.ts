@@ -13,6 +13,8 @@
 // 4. Fetching board cards/issues with metadata (title, status, assignees, labels)
 // ==============================================================================
 
+import { isSelectorQuery } from './github-selector-queries.ts';
+
 const GITHUB_GRAPHQL_ENDPOINT = 'https://api.github.com/graphql';
 
 /**
@@ -272,6 +274,10 @@ export const FORBIDDEN_SOURCE_CODE_FIELDS: ReadonlySet<string> = new Set([
   'collaborators',
 ]);
 
+const SELECTOR_GRAPHQL_FIELDS: ReadonlySet<string> = new Set([
+  '__typename', 'ProjectV2FieldCommon', 'ProjectV2Item', 'type', 'project', 'optionId', 'totalCount',
+]);
+
 const GRAPHQL_KEYWORDS: ReadonlySet<string> = new Set([
   'query',
   'mutation',
@@ -323,12 +329,13 @@ export function validateGraphQLQuery(query: string): void {
   const tokens = sanitized.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) || [];
 
   // 3. Verify every identifier against allowlist & GraphQL keywords
+  const fixedSelectorQuery = isSelectorQuery(query);
   for (const token of tokens) {
     if (GRAPHQL_KEYWORDS.has(token)) {
       continue;
     }
 
-    if (!ALLOWED_GRAPHQL_FIELDS.has(token)) {
+    if (!ALLOWED_GRAPHQL_FIELDS.has(token) && !(fixedSelectorQuery && SELECTOR_GRAPHQL_FIELDS.has(token))) {
       throw new SecurityError(
         `Runtime security violation: Field or type '${token}' is not in the allowed ProjectV2 allowlist. Reading source code or unauthorized fields is strictly prohibited.`
       );
@@ -416,6 +423,12 @@ export async function executeGitHubGraphQL(
       totalWaitMs += waitMs;
       attempt++;
       continue;
+    }
+
+    // Selector reads require a well-formed error envelope before trusting any partial data.
+    if (isSelectorQuery(query) && (!response.ok || !result || typeof result !== 'object' || Array.isArray(result) ||
+        ('errors' in result && (!Array.isArray(result.errors) || result.errors.length !== 0)))) {
+      throw new Error('Invalid selector GraphQL response.');
     }
 
     if (!response.ok) {
