@@ -1,6 +1,7 @@
 import { deepStrictEqual, strictEqual } from "node:assert";
 import { clock, generationGitHub, statusFieldId, windowEnd, windowStart } from "../../tests/fixtures/generation-github.mjs";
 import type { previewReportSelection } from "../functions/_shared/report-generation.ts";
+import { syntheticCandidate } from "../../tests/fixtures/structured-candidate.mjs";
 
 const [statusFile, authFile, phase] = Deno.args;
 const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = JSON.parse(await Deno.readTextFile(statusFile));
@@ -55,7 +56,7 @@ const captures: string[] = [];
 const runtime = {
   now: clock, status: () => ({ statusFieldId }),
   githubFetch: generationGitHub({ optionA: "race-option" }) as typeof fetch,
-  submit: async (json: string) => { captures.push(json); },
+  submit: async (json: string) => { captures.push(json); return syntheticCandidate(json); },
 };
 const run = (handler: (req: Request) => Promise<Response>, body: object, headers: HeadersInit) =>
   handler(new Request("http://127.0.0.1/", { method: "POST", body: JSON.stringify(body), headers }));
@@ -119,7 +120,7 @@ for (const [index, id] of ids.entries()) {
   const { previewFingerprint, window, presentation, tasks } = previews[index];
   const response = await run(manual, candidate(id, previewFingerprint), ownerHeaders);
   strictEqual(response.status, 200);
-  deepStrictEqual(await response.json(), { status: "candidate_ready" });
+  deepStrictEqual(await response.json(), { status: "candidate_requires_semantic_review" });
   deepStrictEqual(JSON.parse(captures[index]), { window, presentation, tasks });
 }
 const response = await run(scheduled, {}, { "X-Scheduled-Secret": "synthetic-scheduler" });
@@ -129,7 +130,7 @@ strictEqual(result.drafts_created, 0);
 strictEqual(result.auto_sent, 0);
 strictEqual(result.errors.length, 0);
 deepStrictEqual(result.details.sort((a: { client_id: string }, b: { client_id: string }) => a.client_id.localeCompare(b.client_id)),
-  ids.map(client_id => ({ client_id, status: "candidate_ready" })));
+  ids.map(client_id => ({ client_id, status: "candidate_requires_semantic_review" })));
 
 const first = captures.slice(0, 2).sort();
 deepStrictEqual(captures.slice(2).sort(), first);
@@ -144,4 +145,4 @@ deepStrictEqual(first.map(json => JSON.parse(json)).sort((a,b) => a.tasks[0].tit
     tasks: [{ evidenceId: "task-1", title: "Client B work", status: "done" }],
   },
 ]);
-console.log("PASS: actual Deno preview, manual and scheduled handlers with equivalent isolated provider payloads for both clients and stale fingerprint rejection before provider access");
+console.log("PASS: actual Deno handlers agree on scoped provider input, reject stale fingerprints and require semantic claim review");
