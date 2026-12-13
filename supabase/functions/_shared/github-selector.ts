@@ -111,12 +111,13 @@ function createReader(pat: string, transport: Transport) {
     let data: unknown;
     try {
       data = await executeGitHubGraphQL(pat, query, { ...variables, id }, {
+        signal,
         sleepFn: transport.sleepFn,
         fetchFn: (url, init) => {
           checkDeadline();
           if (requests >= MAX_HTTP_REQUESTS) fail("budget_exhausted");
           requests++;
-          return fetchFn(url, { ...init, signal, redirect: "error" });
+          return fetchFn(url, { ...init, redirect: "error" });
         },
       });
     } catch (error) {

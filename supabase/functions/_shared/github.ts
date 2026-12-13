@@ -172,6 +172,7 @@ export function detectGitHubRateLimit(
 }
 
 export interface GraphQLRequestOptions {
+  signal?: AbortSignal;
   fetchFn?: typeof fetch;
   sleepFn?: (ms: number) => Promise<void>;
   maxRetries?: number;
@@ -343,6 +344,20 @@ export function validateGraphQLQuery(query: string): void {
   }
 }
 
+function duringRequest<T>(signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
+  if (!signal) return operation();
+  signal.throwIfAborted();
+  let onAbort: () => void;
+  return new Promise<T>((resolve, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return operation();
+    }).then(resolve, reject);
+  }).finally(() => signal.removeEventListener('abort', onAbort));
+}
+
 /**
  * Executes a raw GraphQL query against the GitHub API with automatic rate-limit detection,
  * Retry-After / reset handling, and exponential backoff retry (BE-08 / BE-09).
@@ -359,7 +374,17 @@ export async function executeGitHubGraphQL(
   validateGraphQLQuery(query);
 
   const fetchFn = options?.fetchFn ?? fetch;
-  const sleepFn = options?.sleepFn ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const signal = options?.signal;
+  const wait = async (ms: number) => {
+    const sleep = options?.sleepFn;
+    if (sleep) return duringRequest(signal, () => sleep(ms));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await duringRequest(signal, () => new Promise<void>(resolve => { timer = setTimeout(resolve, ms); }));
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const nowFn = options?.nowFn ?? Date.now;
   const maxRetries = options?.maxRetries ?? 2;
   const maxTotalWaitMs = options?.maxTotalWaitMs ?? 20000;
@@ -368,7 +393,7 @@ export async function executeGitHubGraphQL(
   let attempt = 0;
 
   while (true) {
-    const response = await fetchFn(GITHUB_GRAPHQL_ENDPOINT, {
+    const response = await duringRequest(signal, () => fetchFn(GITHUB_GRAPHQL_ENDPOINT, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${pat.trim()}`,
@@ -376,7 +401,8 @@ export async function executeGitHubGraphQL(
         'User-Agent': 'ClientPulse-AI/1.0',
       },
       body: JSON.stringify({ query, variables }),
-    });
+      ...(signal && { signal }),
+    }));
 
     if (response.status === 401) {
       throw new Error('Invalid GitHub Personal Access Token (401 Bad Credentials).');
@@ -385,9 +411,10 @@ export async function executeGitHubGraphQL(
     let result: any = null;
     let rawText = '';
     try {
-      rawText = await response.text();
+      rawText = await duringRequest(signal, () => response.text());
       result = rawText ? JSON.parse(rawText) : null;
     } catch {
+      signal?.throwIfAborted();
       // not JSON
     }
 
@@ -419,7 +446,7 @@ export async function executeGitHubGraphQL(
         throw new GitHubRateLimitError();
       }
 
-      await sleepFn(waitMs);
+      await wait(waitMs);
       totalWaitMs += waitMs;
       attempt++;
       continue;

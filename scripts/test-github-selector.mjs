@@ -323,3 +323,52 @@ test("conflicting assignment rows remain ambiguous and duplicate value identitie
   });
   await invalid(harness({ items: () => boardItems([duplicate]) }).run(), "incomplete_retrieval");
 });
+
+test("the shared deadline interrupts a rate-limit wait before another request", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(AbortSignal, "timeout", ms => {
+    assert.equal(ms, 30_000);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException("Deadline expired", "TimeoutError")), ms);
+    return controller.signal;
+  });
+
+  const h = harness({ items: () => {
+    t.mock.timers.tick(25_000);
+    return new Response(null, { status: 429, headers: { "Retry-After": "10" } });
+  } });
+  const clearRetry = t.mock.method(globalThis, 'clearTimeout');
+  let outcome;
+  const completion = fetchSelectorSnapshot(pat, config, { fetchFn: h.fetchFn })
+    .then(() => { outcome = "resolved"; }, error => { outcome = error.code; });
+  try {
+    await new Promise(setImmediate);
+    assert.equal(h.calls.filter(call => call.key === "items").length, 1);
+    assert.equal(outcome, undefined, "rate-limit wait has started");
+    t.mock.timers.tick(5_000);
+    await new Promise(setImmediate);
+    assert.equal(outcome, "budget_exhausted", "the result must reject at the deadline, before retry time");
+    assert.equal(clearRetry.mock.callCount(), 1, "the active retry timer is cleared");
+  } finally {
+    t.mock.timers.tick(10_000);
+    await completion;
+  }
+  assert.equal(h.calls.filter(call => call.key === "items").length, 1);
+});
+
+test("the shared deadline also interrupts a stalled response body", async t => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  let stream;
+  const h = harness({ items: () => new Response(new ReadableStream({ start(controller) { stream = controller; } })) });
+  const result = invalid(h.run(), "budget_exhausted");
+  try {
+    await new Promise(setImmediate);
+    assert.ok(stream, "response body consumption has started");
+    deadline.abort(new DOMException("Deadline expired", "TimeoutError"));
+    await result;
+  } finally {
+    stream?.close();
+  }
+  assert.equal(h.calls.filter(call => call.key === "items").length, 1);
+});
