@@ -119,7 +119,9 @@ SQL
 
 check_scheduler
 mapfile -t migrations < <(find "$repo/supabase/migrations" -maxdepth 1 -name '*.sql' | LC_ALL=C sort)
-test "${#migrations[@]}" -eq 18
+test "${#migrations[@]}" -eq 19
+resolver="${migrations[18]}"
+test "$(basename "$resolver")" = 20261213190724_resolve_report_generation_context.sql
 assignment="${migrations[17]}"
 test "$(basename "$assignment")" = 20261213185138_atomic_report_assignments.sql
 config="${migrations[16]}"
@@ -193,6 +195,7 @@ SQL
     snapshot_settings > "$stack/settings-before"
     echo "Applying $(basename "$assignment") to saved historical intent"
     db_sql < "$assignment"
+    db_sql < "$resolver"
     snapshot_settings > "$stack/settings-after"
     cmp "$stack/settings-before" "$stack/settings-after"
     test "$(db_sql -Atc 'SELECT count(*) FROM public.report_config_versions')" = 2
@@ -207,6 +210,8 @@ if [[ "$mode" == clean ]]; then
   supabase gen types --lang typescript --schema public --workdir "$stack" > "$stack/pre-assignment-types.ts"
   echo "Applying $(basename "$assignment")"
   db_sql < "$assignment"
+  echo "Applying $(basename "$resolver")"
+  db_sql < "$resolver"
 fi
 
 if [[ "$mode" != upgrade-dirty ]]; then
@@ -241,6 +246,8 @@ SQL
   fi
   { echo 'BEGIN;'; cat "$repo/supabase/tests/fixtures/report_assignment_fixture.sql" \
       "$repo/supabase/tests/report_assignment_test.sql"; echo 'ROLLBACK;'; } | db_sql
+  { echo 'BEGIN;'; cat "$repo/supabase/tests/fixtures/report_assignment_fixture.sql" \
+      "$repo/supabase/tests/report_generation_context_test.sql"; echo 'ROLLBACK;'; } | db_sql
   for suite in rls_isolation_test.sql tenant_integrity_test.sql tenant_integrity_update_test.sql config_versions_test.sql; do
     echo "Executing $suite"
     db_sql < "$repo/supabase/tests/$suite"
@@ -256,14 +263,19 @@ if [[ "$mode" == clean ]]; then
   node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" dp02
   node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" assignments
   source "$repo/supabase/tests/report_assignment_concurrency.sh"
+  node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" resolver
   supabase gen types --lang typescript --schema public --workdir "$stack" > "$stack/types.ts"
   node - "$stack/pre-assignment-types.ts" "$stack/types.ts" "$repo/src/types/database.types.ts" <<'JS'
 const fs = require("node:fs");
 const [before, after, tracked] = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8"));
 const relationship = /(foreignKeyName:\s*"report_config_current_agency_id_client_id_version_id_fkey"[^}]*?isOneToOne:\s*)(true|false)/;
+const resolver = /"?resolve_report_generation_context"?\s*:\s*\{\s*Args:\s*\{\s*p_agency_id:\s*string[;,]?\s*p_client_id:\s*string[;,]?\s*\}[;,]?\s*Returns:\s*Json[;,]?\s*\}[;,]?/;
+if (!resolver.test(after) || !resolver.test(tracked)) throw new Error("Missing typed generation RPC");
 if (before.match(relationship)?.[2] !== "false" || tracked.match(relationship)?.[2] !== "true" ||
-    after !== before.replace(relationship, "$1true")) throw new Error("Unexpected generated public type change");
-console.log("PASS: regenerated types match the tracked one-to-one relationship and contain no other public change");
+    after.replace(resolver, "").replace(/\s/g,"") !== before.replace(relationship, "$1true").replace(/\s/g,"")) {
+  throw new Error("Unexpected generated public type change");
+}
+console.log("PASS: regenerated types match the tracked relationship and generation RPC with no other public change");
 JS
   # Emit only the newly generated public type declarations, never row data.
   node - "$stack/types.ts" <<'JS'
