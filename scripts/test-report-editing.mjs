@@ -19,10 +19,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   REPORT_HEADINGS,
+  renderReportBlocks,
   serializeReportSections,
   parseBodyToSections,
   cleanBullet,
 } from "../src/lib/report-utils.ts";
+import { orderedSections, presentation } from "../src/lib/report-settings.ts";
 
 // ==============================================================================
 // 1. PRESERVAÇÃO DE ESPAÇOS EM ITENS
@@ -148,4 +150,29 @@ test("parseBodyToSections: faz round-trip limpo com serializeReportSections", ()
   assert.deepEqual(parsed.done, initialSections.done);
   assert.deepEqual(parsed.blocks, initialSections.blocks);
   assert.deepEqual(parsed.next, initialSections.next);
+});
+
+
+test("DP-02 renders exactly the selected section order in the configured language", () => {
+  const content = { done: ["Complete"], blocks: ["Hidden"], next: ["Continue"] };
+  assert.deepEqual(renderReportBlocks(content, ["next_steps", "done"], "en"), [
+    { section: "next_steps", heading: "## Next steps and decisions", items: ["Continue"] },
+    { section: "done", heading: "## What was completed", items: ["Complete"] },
+  ]);
+  assert.equal(serializeReportSections(content, "Intro"), [
+    "Intro", "", REPORT_HEADINGS.done, "- Complete", "", REPORT_HEADINGS.blocks, "- Hidden",
+    "", REPORT_HEADINGS.next, "- Continue",
+  ].join("\n"));
+});
+
+test("DP-02 rejects unsupported presentation and invalid section lists", () => {
+  const values = { language: "pt", tone: "formal", detail: "brief" };
+  assert.deepEqual(presentation(values), values);
+  for (const [key, value] of [["language", "es"], ["tone", "toString"], ["detail", "long"]]) {
+    assert.equal(presentation({ ...values, [key]: value }), null);
+  }
+  assert.equal(orderedSections(["next_steps", "done"]), true);
+  for (const invalid of [[], ["done", "done"], ["overview"], new Array(1)]) {
+    assert.equal(orderedSections(invalid), false);
+  }
 });

@@ -6,6 +6,22 @@ export const REPORT_HEADINGS = {
   next: "## Próximos passos e decisões",
 };
 
+const reportSectionKeys = { done: "done", blockers: "blocks", next_steps: "next" } as const;
+
+export function renderReportBlocks(
+  content: ReportSection,
+  order: readonly (keyof typeof reportSectionKeys)[] = ["done", "blockers", "next_steps"],
+  language: "pt" | "en" = "pt",
+) {
+  const headings = language === "en"
+    ? { done: "## What was completed", blocks: "## Blockers and risks", next: "## Next steps and decisions" }
+    : REPORT_HEADINGS;
+  return order.map(section => {
+    const key = reportSectionKeys[section];
+    return { section, heading: headings[key], items: content[key] };
+  });
+}
+
 /**
  * Serializes report sections into markdown without trimming active trailing spaces.
  * Empty or purely whitespace items are omitted from output markdown.
@@ -16,16 +32,8 @@ export function serializeReportSections(s: ReportSection, intro?: string): strin
       .filter((i) => i.trim().length > 0)
       .map((i) => `- ${i.replace(/^(\s*[-*•◦▪]\s*)+/, "")}`)
       .join("\n");
-  const blocks = [
-    REPORT_HEADINGS.done,
-    bullets(s.done),
-    "",
-    REPORT_HEADINGS.blocks,
-    bullets(s.blocks),
-    "",
-    REPORT_HEADINGS.next,
-    bullets(s.next),
-  ];
+  const blocks = renderReportBlocks(s).flatMap(({ heading, items }, index) =>
+    [...(index ? [""] : []), heading, bullets(items)]);
   if (intro) {
     return [intro, "", ...blocks].join("\n");
   }

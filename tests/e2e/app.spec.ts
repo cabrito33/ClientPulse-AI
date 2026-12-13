@@ -133,3 +133,53 @@ test('Invalid, expired and revoked portal links do not show reports', async ({ p
   await expect(page.getByText('Entrega de teste concluída')).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 });
+
+
+test('Versioned settings reuse templates, reconcile conflicts and leave reports unchanged', async ({ page, request }, info) => {
+  await request.post(`${fixture}/__test/reset`, { data: { seed: true, connected: true } });
+  const readState = async () => (await request.get(`${fixture}/__test/state`)).json();
+  const before = await readState();
+  const route = `/dashboard/clients/${clientId}/report-settings`;
+  await page.goto(route);
+  await expect(page).toHaveURL(/\/login\?next=/);
+  await login(page, route);
+  await expect(page.getByText('Ainda não há modelos.', { exact: false })).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Bloqueios' }).uncheck();
+  await page.getByRole('button', { name: 'Subir Próximos passos' }).click();
+  await page.getByLabel('Idioma').selectOption('en');
+  await page.getByRole('button', { name: 'Guardar modelo', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('Revisão do modelo criada');
+  await page.getByRole('combobox', { name: 'Tom', exact: true }).selectOption('casual');
+  await page.getByLabel('Detalhe').selectOption('detailed');
+  await page.getByRole('button', { name: 'Guardar configuração' }).click();
+  await expect(page.getByRole('status')).toContainText('v1 guardada');
+  const example = page.getByRole('region', { name: 'Configuração guardada' });
+  await expect(example.getByRole('heading', { level: 4 })).toHaveText(['Next steps and decisions', 'What was completed']);
+  await expect(example).toContainText('Here’s how the week went.');
+  await expect(example.getByText('Example period:', { exact: false })).toHaveCount(2);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+  if (process.env.DP02_SCREENSHOTS) {
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    await page.screenshot({ path: `${process.env.DP02_SCREENSHOTS}/dp02-${info.project.name}.png`, fullPage: true });
+  }
+  await capture(page, 'report-settings', info);
+  await page.reload();
+  await expect(page.getByRole('combobox', { name: 'Tom', exact: true })).toHaveValue('casual');
+  await request.post(`${fixture}/__test/config-race`);
+  await page.getByRole('combobox', { name: 'Tom', exact: true }).selectOption('executive');
+  await page.getByRole('button', { name: 'Guardar configuração' }).click();
+  await expect(page.getByText('A configuração mudou', { exact: false })).toBeVisible();
+  await expect(example).toContainText('Versão 2');
+  await expect(page.getByRole('combobox', { name: 'Tom', exact: true })).toHaveValue('executive');
+  await page.getByRole('button', { name: 'Usar a revisão atual como base' }).click();
+  await page.getByRole('button', { name: 'Guardar configuração' }).click();
+  await expect(page.getByRole('status')).toContainText('v3 guardada');
+  const after = await readState();
+  expect(after.tables.report_config_versions).toHaveLength(3);
+  expect(after.tables.report_template_versions).toHaveLength(1);
+  expect(after.tables.report_config_versions[0].tone).toBe('casual');
+  expect(after.tables.reports).toEqual(before.tables.reports);
+  expect(after.functionCalls).toEqual([]);
+  await page.goto('/dashboard/clients/99999999-9999-4999-8999-999999999999/report-settings');
+  await expect(page.getByText('Sem acesso', { exact: false })).toBeVisible();
+});

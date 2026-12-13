@@ -224,6 +224,7 @@ if [[ "$mode" == clean ]]; then
   supabase status --workdir "$stack" --output json > "$stack/status.json"
   node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" config
   source "$repo/supabase/tests/config_concurrency.sh"
+  node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" dp02
   supabase gen types --lang typescript --schema public --workdir "$stack" > "$stack/types.ts"
   # Emit only the newly generated public type declarations, never row data.
   node - "$stack/types.ts" <<'JS'
