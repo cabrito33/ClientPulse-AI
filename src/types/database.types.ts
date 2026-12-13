@@ -225,7 +225,7 @@ export interface Database {
               "client_id",
               "version_id"
             ];
-            isOneToOne: false;
+            isOneToOne: true;
             referencedRelation: "report_config_versions";
             referencedColumns: [
               "agency_id",

@@ -257,8 +257,14 @@ if [[ "$mode" == clean ]]; then
   node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" assignments
   source "$repo/supabase/tests/report_assignment_concurrency.sh"
   supabase gen types --lang typescript --schema public --workdir "$stack" > "$stack/types.ts"
-  diff -u "$stack/pre-assignment-types.ts" "$stack/types.ts"
-  echo 'PASS: regenerated public TypeScript contract is byte-for-byte unchanged'
+  node - "$stack/pre-assignment-types.ts" "$stack/types.ts" "$repo/src/types/database.types.ts" <<'JS'
+const fs = require("node:fs");
+const [before, after, tracked] = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8"));
+const relationship = /(foreignKeyName:\s*"report_config_current_agency_id_client_id_version_id_fkey"[^}]*?isOneToOne:\s*)(true|false)/;
+if (before.match(relationship)?.[2] !== "false" || tracked.match(relationship)?.[2] !== "true" ||
+    after !== before.replace(relationship, "$1true")) throw new Error("Unexpected generated public type change");
+console.log("PASS: regenerated types match the tracked one-to-one relationship and contain no other public change");
+JS
   # Emit only the newly generated public type declarations, never row data.
   node - "$stack/types.ts" <<'JS'
 const source = require("node:fs").readFileSync(process.argv[2], "utf8");
