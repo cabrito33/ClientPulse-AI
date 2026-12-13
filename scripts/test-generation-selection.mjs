@@ -4,7 +4,9 @@ import { loadTypeScript, fakeDatabase } from "../tests/helpers/load-typescript.m
 import { getIsoWeekYear, findExistingWeekReport } from "../supabase/functions/_shared/idempotency.ts";
 import * as githubSelector from "../supabase/functions/_shared/github-selector.ts";
 import * as eligibility from "../supabase/functions/_shared/client-eligibility.ts";
+import * as claimValidator from "../supabase/functions/_shared/claim-validator.ts";
 import { clock, windowEnd, windowStart, statusFieldId, secret, generationGitHub } from "../tests/fixtures/generation-github.mjs";
+import { syntheticCandidate } from "../tests/fixtures/structured-candidate.mjs";
 
 const agency = "agency-a";
 const a = "d3100000-0000-4000-8000-000000000001";
@@ -39,6 +41,7 @@ function setup(options = {}) {
   const scopeAgency = options.agencyId ?? agency;
   const scopedSettings = id => ({ ...settings(id), agency_id: scopeAgency });
   const captures = [];
+  const candidates = [];
   const observed = { legacyFetches: 0, legacyAI: 0, email: 0, resolutions: 0, git: 0 };
   const db = fakeDatabase(c => {
     if (c.table === "clients") {
@@ -59,7 +62,7 @@ function setup(options = {}) {
     return Promise.resolve(options.resolve?.(args.p_client_id, observed.resolutions) ?? { data: active(args.p_client_id) });
   };
   const pipeline = loadTypeScript("supabase/functions/_shared/report-generation.ts", {
-    "./github-selector.ts": githubSelector, "./client-eligibility.ts": eligibility,
+    "./github-selector.ts": githubSelector, "./client-eligibility.ts": eligibility, "./claim-validator.ts": claimValidator,
     "./crypto.ts": { decryptPat: async () => "fixture-pat" },
   });
   const deps = {
@@ -92,6 +95,9 @@ function setup(options = {}) {
     submit: async json => {
       captures.push(json);
       if (options.providerFails) throw Error(secret);
+      const candidate = (options.candidate ?? syntheticCandidate)(json);
+      candidates.push(candidate);
+      return candidate;
     },
   };
   const manual = loadTypeScript("supabase/functions/generate-report/index.ts", deps, globals).createManualHandler(runtime);
@@ -99,7 +105,7 @@ function setup(options = {}) {
   const preview = loadTypeScript("supabase/functions/preview-report/index.ts", deps, globals).createPreviewHandler(runtime);
   const req = (handler, body, headers) => handler(new Request("http://fixture/", { method: "POST", headers, body: JSON.stringify(body) }));
   return {
-    captures, observed, db,
+    captures, candidates, observed, db,
     preview: (body = requestPreview(), headers = { Authorization: "Bearer fake-user" }) => req(preview, body, headers),
     manual: (body = requestCandidate(), headers = { Authorization: "Bearer fake-user" }) => req(manual, body, headers),
     scheduled: (body = {}, headers = { "X-Scheduled-Secret": "scheduler-fixture" }) => req(scheduled, body, headers),
@@ -137,13 +143,15 @@ test("actual preview, manual and scheduled boundaries deliver equivalent scoped 
       presentation: preview.presentation, window: preview.window, tasks: preview.tasks,
     });
     assert.equal(response.status, 200);
-    assert.equal((await response.json()).status, "candidate_ready");
+    assert.deepEqual(await response.json(), { status: "candidate_requires_semantic_review" });
+    assert.deepEqual(JSON.parse(h.candidates[count]).sections[0].claims, [{ text: "The task reduced incidents by 80%.", evidenceIds: ["task-1"] }]);
   }
   const response = await h.scheduled();
   const result = await response.json();
-  assert.deepEqual(result.details, ids.map(client_id => ({ client_id, status: "candidate_ready" })));
+  assert.deepEqual(result.details, ids.map(client_id => ({ client_id, status: "candidate_requires_semantic_review" })));
   assert.equal(result.drafts_created, 0);
   assert.deepEqual(h.captures.slice(0, 2), h.captures.slice(2));
+  assert.deepEqual(h.candidates.slice(0, 2), h.candidates.slice(2));
   for (const [index, title] of ["Client A work", "Client B work"].entries()) {
     assert.deepEqual(JSON.parse(h.captures[index]), {
       window: { start: windowStart, end: windowEnd }, presentation,
@@ -153,6 +161,30 @@ test("actual preview, manual and scheduled boundaries deliver equivalent scoped 
   }
   assertNoSideEffects(h);
 });
+
+for (const [label, candidate, code] of [
+  ["malformed provider JSON", () => "{" + secret, "claim_invalid_schema"],
+  ["forged provider authority", input => JSON.stringify({ ...JSON.parse(syntheticCandidate(input)), modelId: secret }), "claim_invalid_schema"],
+  ["absent references", input => syntheticCandidate(input).replace('"evidenceIds":["task-1"]', '"evidenceIds":[]'), "claim_missing_evidence"],
+  ["evidence outside the selected snapshot", input => syntheticCandidate(input).replace("task-1", "task-2"), "claim_unknown_evidence"],
+]) {
+  test(`actual isolated handlers reject ${label} without persistence or provider diagnostics`, async () => {
+    const h = setup({ candidate });
+    const preview = await getPreview(h);
+    const response = await h.manual(requestCandidate(a, preview.previewFingerprint));
+    assert.equal(response.status, 422);
+    assert.deepEqual(await response.json(), { code, error: code });
+    const scheduled = await (await h.scheduled()).json();
+    assert.equal(scheduled.drafts_created, 0);
+    assert.equal(scheduled.auto_sent, 0);
+    assert.equal(scheduled.errors.length, 2);
+    assert.ok(scheduled.errors.every(row => row.error === code));
+    assert.doesNotMatch(JSON.stringify(scheduled), /SENTINEL|task-2|80%/);
+    assert.deepEqual(h.candidates, h.captures.map(candidate));
+    assert.equal(h.captures.length, 3);
+    assertNoSideEffects(h);
+  });
+}
 
 test("manual Auth and RLS denial and scheduler authentication precede privileged reads", async () => {
   const h = setup({ deny: true });

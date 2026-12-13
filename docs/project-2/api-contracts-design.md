@@ -41,6 +41,44 @@ Build the preview fingerprint on the server from the authenticated scope, board,
 | Reviewer projection | Exact revision, client-facing render, evidence index, review outcomes, safe diagnostics and current delivery state | Agency-scoped and role-checked. Keep GitHub links optional and safely rendered. |
 | Recipient projection | Frozen subject, introduction if supported, confirmed sections and approved delivery metadata | Render only the approved recipient-safe projection. No evidence excerpts, private GitHub links, processing diagnostics or platform secrets. The isolated path omits live portal URLs. |
 
+#### Phase 2E.1 · Structured claims and evidence validation
+
+DP-05 implements CP2-04's structural portion and follows ADR-04. The provider-independent validator receives one JSON candidate and the exact trusted evidence snapshot that produced the isolated provider input. Scope, board selector, canonical window, configuration and template revisions, presentation and eligible evidence are bound by the existing server fingerprint. The validator uses only this snapshot's pinned section order and local task IDs. A successful result carries the snapshot fingerprint as an in-memory binding for the caller. The caller must pass the same server-selected snapshot and keep it through review. The validator performs no authentication, retrieval or persistence. [CP2-04](prd.md#cp2-04--trace-factual-claims-to-eligible-source-tasks) · [DP-05](initial-backlog.md) · [ADR-04](architecture-decisions.md) · [Trusted selection](client-eligibility.md#fingerprint-and-manual-verification)
+
+For a synthetic snapshot pinned to `done` and then `blockers`, a valid candidate can be:
+
+```json
+{
+  "sections": [
+    { "type": "done", "claims": [{ "text": "Authentication was implemented.", "evidenceIds": ["task-1"] }] },
+    { "type": "blockers", "claims": [] }
+  ]
+}
+```
+
+The contract requires the configured sections exactly once and in order, drawn from `done`, `blockers`, and `next_steps`. An empty `claims` array explicitly leaves a section empty. A complete empty task selection still returns `empty` before model access. Each nonempty claim requires its own reference array. Multiple claims may reference the same task and one claim may cite several distinct tasks.
+
+Implementation limits proposed for Product review are 32 KiB of UTF-8 JSON, three sections, ten claims per section, six unique references per claim and 600 UTF-16 code units per claim. A claim must contain text after whitespace is disregarded. Accepted text is retained verbatim for later safe rendering. Local IDs use `task-1` through `task-9999`. The snapshot index is limited to 9,999 entries. These bounds are proposed implementation limits. Product approval of the evidence schema, review rubric and allowed client-facing fields remains pending.
+
+| Outcome or diagnostic | Meaning |
+| --- | --- |
+| `requires_semantic_review` | Every structural check and current-snapshot reference passed. A reviewer still determines support for each claim. |
+| `invalid_schema` | Malformed JSON or unexpected fields, wrong types or blank text. Provider fields such as source URL, external task ID, model identity or approval are rejected. |
+| `unsupported_section`, `section_mismatch` | Unknown section type or missing, duplicate, unconfigured or out-of-order sections. |
+| `missing_evidence`, `invalid_evidence_id`, `duplicate_evidence` | Missing or empty array, invalid local identifier, or repeated ID within a claim. |
+| `unknown_evidence` | The ID is absent from the trusted snapshot. The same code covers invented IDs and IDs available only in another client's snapshot. |
+| `limit_exceeded`, `invalid_snapshot` | A processing limit was exceeded or the trusted snapshot metadata or local index was inconsistent. |
+
+Any failure rejects the whole candidate and returns only a bounded code. The isolated manual candidate returns HTTP 422 with a `claim_` diagnostic prefix. The scheduler records the same code for the affected client. Success reports `candidate_requires_semantic_review`. These responses carry no model text, raw provider error, credentials, private IDs or other clients' data. The provider still receives the existing minimal projection. The production candidate runtime remains disabled and the Project 1 Gemini and rendering paths are unchanged. [Validator](../../supabase/functions/_shared/claim-validator.ts) · [Isolated integration](../../supabase/functions/_shared/report-generation.ts)
+
+A synthetic claim that authentication reduced incidents by 80% resolves `task-1` in its current snapshot while the task itself says nothing about incident rates. The result requires semantic review. When two reports both contain `task-1`, it resolves only to the task in the caller's supplied snapshot. Local IDs alone cannot detect prose transferred from another report. No string matching, model verification, confidence score or implicit approval is applied. [Contract fixtures](../../scripts/test-claim-validator.mjs)
+
+DP-06 still needs immutable provenance for actual model identity, prompt and policy versions, configuration revision, evidence digest, fallback and validation outcome. DP-07 still needs human approval of the exact reviewed revision and separate authorization for delivery. Live GitHub metadata, pinned schedule discovery and the legacy-route cutover remain pilot gates. A teammate can independently classify synthetic valid, missing, invented and unsupported claims against the fixtures. This change records no team approvals, assigned owners or academic exceptions.
+
+**Validation evidence.** The 35 validator tests and 31 preview and generation tests passed, including both actual isolated handler factories with a synthetic provider in the Node harness. They checked scoped input parity, bounded rejections, no writes or delivery, and the explicit semantic-review outcome. All 198 Node tests, the 21 eligibility and 19 selector tests within that suite, and 18 desktop and mobile Playwright cases passed. `npm run check` passed ESLint, TypeScript, Server Action validation and the production build. Deno 2.9.9 type-checked the validator, affected Edge handlers and the updated disposable integration fixture. `npm run test:docs` and `git diff --check` passed. The trusted database and authorization contracts were unchanged, so no new disposable Supabase execution was required. The earlier real Auth and PostgREST run covered the DP-04A backend separately.
+
+Manual security review checked the byte and collection limits, exact trusted-index membership, explicit reconstruction of accepted data, sanitized failures, and the disabled production adapter. Codex Security could not start because Windows selected the Microsoft Store Python alias. Machine settings were left intact.
+
 ### Error and status semantics
 
 | Condition | Suggested response | User action |

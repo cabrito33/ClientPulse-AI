@@ -2,6 +2,7 @@ import type { createAdminClient } from "./supabaseClient.ts";
 import { decryptPat } from "./crypto.ts";
 import { fetchSelectorSnapshot, SelectorRetrievalError } from "./github-selector.ts";
 import { selectClientItems, type ClientEligibilityInput } from "./client-eligibility.ts";
+import { validateCandidate } from "./claim-validator.ts";
 import type { ColumnMappingConfig } from "./github.ts";
 
 type Admin = ReturnType<typeof createAdminClient>;
@@ -22,7 +23,7 @@ export type SelectionRuntime = {
 };
 
 export type CandidateRuntime = SelectionRuntime & {
-  submit: (serialized: string) => Promise<void>;
+  submit: (serialized: string) => Promise<string>;
 };
 
 export class GenerationStop extends Error {
@@ -192,12 +193,15 @@ export async function runCandidateGeneration(
     const selection = await selectReport(db, client, active, window, runtime);
     if (request) confirmPreviewFingerprint(request.fingerprint, selection.previewFingerprint);
     if (selection.outcome === "empty") return "empty";
+    let candidate: string;
     try {
-      await runtime.submit(JSON.stringify({ window: selection.window, presentation: selection.presentation, tasks: selection.tasks }));
+      candidate = await runtime.submit(JSON.stringify({ window: selection.window, presentation: selection.presentation, tasks: selection.tasks }));
     } catch {
       throw new GenerationStop("provider_failed", 502);
     }
-    return "candidate_ready";
+    const validation = validateCandidate(candidate, selection);
+    if (validation.outcome === "invalid") throw new GenerationStop(`claim_${validation.code}`, 422);
+    return "candidate_requires_semantic_review";
   } catch (error) {
     if (error instanceof GenerationStop) throw error;
     throw new GenerationStop("candidate_failed", 503);
