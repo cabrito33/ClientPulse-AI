@@ -7,7 +7,7 @@
 // Format stored in database: "<base64_iv>:<base64_ciphertext>"
 // ==============================================================================
 
-function base64ToBytes(b64: string): Uint8Array {
+function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const binaryString = atob(b64);
   const bytes = new Uint8Array(binaryString.length);
   for (let i = 0; i < binaryString.length; i++) {
@@ -37,7 +37,7 @@ async function getEncryptionKey(usage: 'encrypt' | 'decrypt'): Promise<CryptoKey
     );
   }
 
-  let rawKey: Uint8Array;
+  let rawKey: Uint8Array<ArrayBuffer>;
   try {
     rawKey = base64ToBytes(keyBase64);
   } catch {

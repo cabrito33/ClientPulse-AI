@@ -304,5 +304,26 @@ for (const name of ["report_templates", "report_template_versions", "report_conf
   for (const line of declaration.split("\n")) console.log("DP01_TYPE " + line);
 }
 JS
+
+  edge_test="$repo/supabase/tests/report_generation_edge_integration.ts"
+  edge_auth="$stack/generation-auth.json"
+  deno check --no-lock --node-modules-dir=none "$edge_test"
+  edge_options=(--cached-only --no-lock --node-modules-dir=none --allow-net=127.0.0.1:54321)
+  generation_owner=$(deno run "${edge_options[@]}" --allow-read="$stack/status.json" --allow-write="$edge_auth" \
+    "$edge_test" "$stack/status.json" "$edge_auth" prepare)
+  [[ "$generation_owner" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+  db_sql -v generation_owner="$generation_owner" < "$repo/supabase/tests/fixtures/generation_handler_fixture.sql"
+  snapshot_generation_side_effects() {
+    for table in reports report_tasks portal_tokens delivery_logs sprint_metrics; do
+      db_sql -Atc "SELECT '$table', to_jsonb(t) FROM public.$table t ORDER BY t.id;"
+    done
+  }
+  snapshot_generation_side_effects > "$stack/generation-before"
+  deno run "${edge_options[@]}" --allow-read="$stack/status.json,$edge_auth" \
+    --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY,SCHEDULED_FUNCTION_SECRET,NEXT_PUBLIC_APP_URL \
+    "$edge_test" "$stack/status.json" "$edge_auth" exercise
+  snapshot_generation_side_effects > "$stack/generation-after"
+  cmp "$stack/generation-before" "$stack/generation-after"
+  echo 'PASS: Edge integration leaves reports, tasks, portal, metrics and delivery records unchanged'
 fi
 check_scheduler

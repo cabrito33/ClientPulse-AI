@@ -92,6 +92,10 @@ for (const aiFails of [false, true]) {
       '../_shared/crypto.ts': { decryptPat: async () => 'fixture-only' },
       '../_shared/resend.ts': { sendReportEmail: async () => { sends++; throw Error('Unexpected send'); } },
       '../_shared/idempotency.ts': { getIsoWeekYear, findExistingWeekReport },
+      '../_shared/report-generation.ts': {
+        resolveGenerationContext: async () => ({ route: 'legacy' }), useLegacyGeneration: () => true,
+        confirmGenerationContext: async () => {}, GenerationStop: class extends Error {},
+      },
     }, {
       Deno: { serve: fn => { handler = fn; }, env: { get: key => key === 'GEMINI_API_KEY' ? 'test-only' : undefined } },
       fetch: async () => { networkCalls++; throw Error('Network is forbidden in this controlled test'); },

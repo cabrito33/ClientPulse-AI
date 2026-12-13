@@ -11,7 +11,7 @@
 //
 // SECURITY:
 // - Protected by CORS.
-// - Supports both User JWT (from dashboard) and Scheduled Secret (from pg_cron).
+// - Requires the dashboard user JWT and authorizes the client through RLS.
 // - Row Level Security ensures reports belong strictly to the requesting agency.
 // ==============================================================================
 
@@ -23,7 +23,14 @@ import { decryptPat } from '../_shared/crypto.ts';
 import { sendReportEmail } from '../_shared/resend.ts';
 import { findExistingWeekReport, getIsoWeekYear } from '../_shared/idempotency.ts';
 
-Deno.serve(async (req: Request) => {
+import { confirmGenerationContext, GenerationStop, resolveGenerationContext, runCandidateGeneration,
+  useLegacyGeneration, type CandidateRuntime } from '../_shared/report-generation.ts';
+
+export function createManualHandler(runtime?: CandidateRuntime) {
+  return (req: Request) => handleManual(req, runtime);
+}
+
+async function handleManual(req: Request, runtime?: CandidateRuntime) {
   // 1. Handle CORS preflight
   const corsResponse = handleCors(req);
   if (corsResponse) return corsResponse;
@@ -36,36 +43,27 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    // 2. Authenticate Caller
-    // Check if called by scheduled cron secret OR by a logged-in user
-    const scheduledSecret = req.headers.get('X-Scheduled-Secret');
-    const expectedSecret = Deno.env.get('SCHEDULED_FUNCTION_SECRET');
-    const isCron = scheduledSecret && expectedSecret && scheduledSecret === expectedSecret;
-
-    let user = null;
-    if (!isCron) {
-      user = await getAuthenticatedUser(req);
-      if (!user) {
-        return new Response(JSON.stringify({ error: 'Unauthorized: Missing or invalid authentication token.' }), {
-          status: 401,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
-      }
+    // 2. Authenticate the user before resolving any privileged context.
+    if (!await getAuthenticatedUser(req)) {
+      return new Response(JSON.stringify({ error: 'Unauthorized: Missing or invalid authentication token.' }), {
+        status: 401,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
     }
 
     // 3. Parse Request Payload
-    const body = await req.json().catch(() => ({}));
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new GenerationStop('invalid_request', 400);
     const { client_id, custom_notes, period_days } = body;
 
-    if (!client_id) {
+    if (typeof client_id !== 'string' || !client_id.trim()) {
       return new Response(JSON.stringify({ error: "Missing required 'client_id' parameter." }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
 
-    // Use admin client if cron, or user-scoped client if agency manager
-    const supabase = isCron ? createAdminClient() : createUserClient(req);
+    const supabase = createUserClient(req);
 
     // 4. Fetch Client Settings
     const { data: client, error: clientError } = await supabase
@@ -85,6 +83,16 @@ Deno.serve(async (req: Request) => {
     // Security: Only read PAT columns with adminClient (service role) using client.agency_id
     // verified by RLS in step 4. Never read PAT using an agency_id from the request body.
     const adminClient = createAdminClient();
+    const context = await resolveGenerationContext(adminClient, client);
+    if (!useLegacyGeneration(context)) {
+      const status = await runCandidateGeneration(adminClient, client, context, body, false, runtime);
+      return new Response(JSON.stringify({ status }), {
+        status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    const days = period_days ?? 7;
+    if (!Number.isInteger(days) || days < 1 || days > 31) throw new GenerationStop('invalid_window', 400);
+
     const { data: integration, error: integrationError } = await adminClient
       .from('github_integrations')
       .select('pat_token, pat_token_encrypted')
@@ -108,13 +116,14 @@ Deno.serve(async (req: Request) => {
     }
 
     // 6. Fetch Raw Tasks from GitHub Projects v2 GraphQL
-    const days = period_days && period_days > 0 ? Number(period_days) : 7;
     const tasks = await fetchBoardTasks(
       patToken,
       client.github_project_id,
       client.column_mapping ?? {},
       days
     );
+
+    await confirmGenerationContext(adminClient, client, context);
 
     // 7. Invoke Gemini AI to Synthesize the 3 Blocks (with Graceful Fallback)
     const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? '';
@@ -417,6 +426,11 @@ Deno.serve(async (req: Request) => {
       { status: 201, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   } catch (err: unknown) {
+    if (err instanceof GenerationStop) {
+      return new Response(JSON.stringify({ error: err.code, code: err.code }), {
+        status: err.status, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
     const isRateLimit = (err as any)?.code === 'GITHUB_RATE_LIMITED' || err instanceof GitHubRateLimitError;
     const message = err instanceof Error ? err.message : 'Internal Server Error';
     return new Response(
@@ -430,4 +444,6 @@ Deno.serve(async (req: Request) => {
       }
     );
   }
-});
+}
+
+Deno.serve(createManualHandler());

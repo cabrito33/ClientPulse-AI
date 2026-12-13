@@ -25,7 +25,14 @@ import { sendReportEmail } from '../_shared/resend.ts';
 import { decryptPat } from '../_shared/crypto.ts';
 import { findExistingWeekReport } from '../_shared/idempotency.ts';
 
-Deno.serve(async (req: Request) => {
+import { confirmGenerationContext, GenerationStop, resolveGenerationContext, runCandidateGeneration,
+  useLegacyGeneration, type CandidateRuntime } from '../_shared/report-generation.ts';
+
+export function createScheduledHandler(runtime?: CandidateRuntime) {
+  return (req: Request) => handleScheduled(req, runtime);
+}
+
+async function handleScheduled(req: Request, runtime?: CandidateRuntime) {
   const corsResponse = handleCors(req);
   if (corsResponse) return corsResponse;
 
@@ -49,12 +56,18 @@ Deno.serve(async (req: Request) => {
     }
 
     // 2. Determine Target Day of Week and UTC Hour
-    const now = new Date();
-    const body = await req.json().catch(() => ({}));
+    const now = runtime?.now() ?? new Date();
+    const body = await req.json().catch(() => null);
 
-    // Allow overriding in test payloads; default to actual current UTC time
-    const targetDay = typeof body.target_day === 'number' ? body.target_day : now.getUTCDay();
-    const targetHour = typeof body.target_hour_utc === 'number' ? body.target_hour_utc : now.getUTCHours();
+    // Overrides still support legacy dispatch under the scheduler secret. Active candidates use the pinned UTC slot.
+    const targetDay = body?.target_day ?? now.getUTCDay();
+    const targetHour = body?.target_hour_utc ?? now.getUTCHours();
+    if (!Number.isInteger(targetDay) || targetDay < 0 || targetDay > 6 ||
+        !Number.isInteger(targetHour) || targetHour < 0 || targetHour > 23) {
+      return new Response(JSON.stringify({ error: 'invalid_window' }), {
+        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
 
     const supabase = createAdminClient();
 
@@ -101,7 +114,7 @@ Deno.serve(async (req: Request) => {
         report_id?: string;
         existing_report_id?: string;
       }>,
-      errors: [] as Array<{ client_id: string; error: string }>,
+      errors: [] as Array<{ client_id: string; error: string; rate_limited?: boolean }>,
     };
 
     if (scheduledClients.length === 0) {
@@ -111,12 +124,16 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? '';
-    const appUrl = Deno.env.get('NEXT_PUBLIC_APP_URL') || 'http://localhost:3000';
-
     // 4. Process Each Client (Isolated Error Handling per client)
     for (const client of scheduledClients) {
       try {
+        const context = await resolveGenerationContext(supabase, client);
+        if (!useLegacyGeneration(context)) {
+          const status = await runCandidateGeneration(supabase, client, context, body, true, runtime);
+          results.details.push({ client_id: client.id, status });
+          continue;
+        }
+
         // Idempotency: verify if a report already exists for this client in the current ISO week (draft, approved, or sent)
         // A direct send (bypass) or draft must NEVER execute twice for the same client in the same week.
         const { data: existingReports } = await supabase
@@ -164,6 +181,10 @@ Deno.serve(async (req: Request) => {
           7
         );
 
+        await confirmGenerationContext(supabase, client, context);
+
+        const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? '';
+        const appUrl = Deno.env.get('NEXT_PUBLIC_APP_URL') || 'http://localhost:3000';
         // Generate report via Gemini (with graceful fallback)
         let reportBlocks: { done: string; blockers: string; next_steps: string };
         let modelUsed = 'fallback';
@@ -352,6 +373,10 @@ Deno.serve(async (req: Request) => {
           report_id: newReport.id,
         });
       } catch (clientErr: unknown) {
+        if (clientErr instanceof GenerationStop) {
+          results.errors.push({ client_id: client.id, error: clientErr.code });
+          continue;
+        }
         const errorMsg = clientErr instanceof Error ? clientErr.message : String(clientErr);
         const isRateLimit = (clientErr as any)?.code === 'GITHUB_RATE_LIMITED' || (clientErr as any)?.name === 'GitHubRateLimitError';
         console.warn(`[dispatch-scheduled-reports] Error processing client ${client.id} (rate_limited: ${isRateLimit}):`, errorMsg);
@@ -374,4 +399,6 @@ Deno.serve(async (req: Request) => {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   }
-});
+}
+
+Deno.serve(createScheduledHandler());
