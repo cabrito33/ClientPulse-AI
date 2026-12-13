@@ -453,7 +453,7 @@ SQL
   source "$repo/supabase/tests/report_revision_contention.sh"
   review_test="$repo/supabase/tests/report_revision_edge_integration.ts"
   deno check --no-lock --node-modules-dir=none "$review_test"
-  deno run "${edge_options[@]}" --allow-read="$stack/status.json,$edge_auth,$stack/generation-proof.json" \
+  timeout 60s deno run "${edge_options[@]}" --allow-read="$stack/status.json,$edge_auth,$stack/generation-proof.json" \
     --allow-write="$stack/revision-proof.json" --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY \
     "$review_test" "$stack/status.json" "$edge_auth" "$stack/generation-proof.json" "$stack/revision-proof.json"
   db_sql -v revision_proof="$(cat "$stack/revision-proof.json")" < "$repo/supabase/tests/report_revision_correction_test.sql"

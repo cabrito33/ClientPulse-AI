@@ -39,6 +39,7 @@ const read = (item: Generated) => ({ operation: "readRevision", ...scope(item) }
 const save = (item: Generated, revisionId: string, candidate: unknown) =>
   ({ operation: "saveRevision", ...scope(item), expectedRevisionId: revisionId, candidate });
 
+console.log("Checking authenticated reviewer and direct role boundaries");
 await invoke(read(b), 401, anonymousHeader as typeof ownerHeader, "unauthenticated");
 await invoke(read(b), 404, foreignHeader, "not_found");
 await invoke({ ...read(b), revisionId: a.revisionId }, 404, ownerHeader, "not_found");
@@ -80,6 +81,7 @@ strictEqual(diagnosticRead.reviewable, false);
 strictEqual(diagnosticRead.renderDigest, null);
 strictEqual(diagnosticRead.deliverable, null);
 await invoke(save(diagnostic, diagnostic.revisionId, { sections: [] }), 409, ownerHeader, "revision_conflict");
+console.log("PASS: reviewer scope and diagnostic-only access");
 
 const equivalent: Candidate = { sections: original.sections };
 const invalidCandidate = (text: string, evidenceIds: string[]) => ({ sections: equivalent.sections.map((s, i) => ({
@@ -96,6 +98,7 @@ await invoke(save(b, b.revisionId, { ...equivalent, subject: "Unbound subject" }
 await invoke(save(b, b.revisionId, { sections: equivalent.sections.slice().reverse() }), 422, ownerHeader, "section_mismatch");
 await invoke(save(b, b.revisionId, equivalent), 404, foreignHeader, "not_found");
 await invoke(save(b, a.revisionId, equivalent), 404, ownerHeader, "not_found");
+console.log("PASS: rejected invalid corrections without advancing the pointer");
 
 const same = await invoke(save(b, b.revisionId, equivalent));
 strictEqual(same.outcome, "requires_semantic_review");
@@ -137,3 +140,4 @@ await Deno.writeTextFile(proofFile, JSON.stringify({
   fallback: fallback.revisionId, fallbackCorrected: fallbackCorrected.revisionId,
 }));
 console.log("PASS: real Auth and PostgREST for scoped current/history reads, correction provenance, safe projections and bounded denials");
+Deno.exit(0);
