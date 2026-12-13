@@ -239,15 +239,51 @@ for (const [name, options, code] of [
 ]) {
   test(name + " is safe on the preview and generation boundaries", async () => {
     const h = setup(options);
-    if (!options.providerFails) assert.deepEqual(await (await h.preview()).json(), { code });
-    const body = options.providerFails ? requestCandidate(a, (await getPreview(h)).previewFingerprint) : undefined;
-    const manual = await (await h.manual(body)).json();
+    assert.deepEqual(await (await h.preview()).json(), { code });
+    const manual = await (await h.manual()).json();
     const scheduled = await (await h.scheduled()).json();
     assert.equal(manual.code, code);
     assert.equal(scheduled.errors.length, 2);
     assert.ok(scheduled.errors.every(row => row.error === code));
     assert.doesNotMatch(JSON.stringify({ manual, scheduled }), /SENTINEL|fixture-pat|activeMappings/);
-    if (!options.providerFails) assert.equal(h.captures.length, 0);
+    assert.equal(h.captures.length, 0);
+    assertNoSideEffects(h);
+  });
+}
+
+for (const [label, lookup, code, status] of [
+  ["changed context during lookup", { error: { code: "40001", message: secret } }, "assignment_changed", 409],
+  ["read failure", { error: { code: "XX000", message: secret } }, "persistence_read_failed", 503],
+  ["inconsistent lookup response", { data: { currentRevisionId: secret } }, "persistence_context_unavailable", 503],
+  ["existing review target", { data: { currentRevisionId: revision(1) } }, "review_target_exists", 409],
+]) {
+  test(`pre-provider review lookup fails closed for ${label}`, async () => {
+    const h = setup({ lookup });
+    const preview = await getPreview(h);
+    const response = await h.manual(requestCandidate(a, preview.previewFingerprint));
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { code, error: code });
+    assert.equal(h.reads.length, 1);
+    assert.equal(h.captures.length + h.writes.length, 0);
+    assertNoSideEffects(h);
+  });
+}
+
+for (const [label, persist, code, status] of [
+  ["bad references", () => ({ error: { code: "23503", message: secret } }), "persistence_constraint", 422],
+  ["known database failure", () => ({ error: { code: "XX000", message: secret } }), "persistence_failed", 503],
+  ["lost database response", () => { throw Error(secret); }, "persistence_uncertain", 503],
+  ["inconsistent acknowledgement", () => ({ data: secret }), "persistence_uncertain", 503],
+]) {
+  test(`persistence reports ${label} without replaying the call`, async () => {
+    const h = setup({ persist });
+    const preview = await getPreview(h);
+    const response = await h.manual(requestCandidate(a, preview.previewFingerprint));
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { code, error: code });
+    assert.equal(h.captures.length, 1);
+    assert.equal(h.reads.length, 1);
+    assert.equal(h.writes.length, 1);
     assertNoSideEffects(h);
   });
 }
