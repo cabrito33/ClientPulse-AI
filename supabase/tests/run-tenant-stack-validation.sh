@@ -312,9 +312,9 @@ JS
     done
   }
   snapshot_generation_side_effects > "$stack/generation-before"
-  deno check --no-lock "$repo/supabase/tests/report_generation_edge_integration.ts"
-  deno run --cached-only --no-lock --allow-read="$stack/status.json" --allow-net=127.0.0.1:54321 \
-    --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY,SCHEDULED_FUNCTION_SECRET \
+  deno check --no-lock --node-modules-dir=none "$repo/supabase/tests/report_generation_edge_integration.ts"
+  deno run --cached-only --no-lock --node-modules-dir=none --allow-read="$stack/status.json" --allow-net=127.0.0.1:54321 \
+    --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY,SCHEDULED_FUNCTION_SECRET,NEXT_PUBLIC_APP_URL \
     "$repo/supabase/tests/report_generation_edge_integration.ts" "$stack/status.json"
   snapshot_generation_side_effects > "$stack/generation-after"
   cmp "$stack/generation-before" "$stack/generation-after"

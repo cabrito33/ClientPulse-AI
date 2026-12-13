@@ -124,9 +124,6 @@ async function handleScheduled(req: Request, runtime?: CandidateRuntime) {
       });
     }
 
-    const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? '';
-    const appUrl = Deno.env.get('NEXT_PUBLIC_APP_URL') || 'http://localhost:3000';
-
     // 4. Process Each Client (Isolated Error Handling per client)
     for (const client of scheduledClients) {
       try {
@@ -186,6 +183,8 @@ async function handleScheduled(req: Request, runtime?: CandidateRuntime) {
 
         await confirmGenerationContext(supabase, client, context);
 
+        const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? '';
+        const appUrl = Deno.env.get('NEXT_PUBLIC_APP_URL') || 'http://localhost:3000';
         // Generate report via Gemini (with graceful fallback)
         let reportBlocks: { done: string; blockers: string; next_steps: string };
         let modelUsed = 'fallback';
