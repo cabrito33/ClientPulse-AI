@@ -34,3 +34,40 @@ Validation passed with 21 policy tests, 113 tests in the full Node suite, a sepa
 The manual diff review checked scope consistency, incomplete and conflicting inputs, timestamp bounds, output minimization and the absence of provider calls or logging. Sentinels from excluded fixture items never appeared in the eligible projection or diagnostics. Codex Security could not start because Windows resolved its Python command to the Microsoft Store alias. Real board metadata, provider payloads and database-level enrollment concurrency remain DP-03B gates.
 
 The requester confirmed the January 9, 2027 deadline, unchanged team composition and availability. Small PRs, genuine task delegation through GitHub Projects, Agile ceremonies and versioned documentation remain requirements. This slice records no completed ceremony, individual delegation, or verified team-formation or primary-role-rotation exception.
+
+## Phase 2C.2A · Scoped GitHub retrieval
+
+This slice implements the connector part of [DP-03](initial-backlog.md) for [CP2-02](prd.md#cp2-02--select-one-clients-tasks-from-a-shared-board) and [ADR-03](architecture-decisions.md). The [adapter](../../supabase/functions/_shared/github-selector.ts) takes the agency, board, assignment field and option already resolved by a trusted server, plus its GitHub credential. A separately supplied status field ID can reuse existing column categorization. The adapter verifies returned identities and hands the exact eligibility snapshot contract to server code. The eventual caller remains responsible for authorization, enrollment, and resolving the approved mapping and reporting window.
+
+### Fixed GraphQL operations
+
+| Operation | Scope and projection |
+| --- | --- |
+| `fields` | Page through the board's field IDs and type discriminators to locate the configured field. |
+| `options` | Read the entire option list of each configured single-select field and verify its board. The assignment requested here uses option IDs only. The optional status field also requests option names for existing column categorization. |
+| `items` | Page through card IDs, documented item types, card update time, the first nested value page, and the content title, type and update/close times. |
+| `values` | Continue the nested value traversal for one card and verify the card, board and card update timestamp on each continuation. |
+
+The [fixed operations](../../supabase/functions/_shared/github-selector-queries.ts) bind values as variables. The [existing guard](../../supabase/functions/_shared/github.ts) accepts `__typename`, `ProjectV2FieldCommon`, `ProjectV2Item`, `type`, `project`, `optionId` and `totalCount` only for an exact match to one of these operations. The source-code blocklist and the general allowlist stay intact. The selector executor path rejects partial data accompanied by errors or by a malformed error envelope. The adapter exposes bounded error codes and omits credentials, provider messages and payloads from those errors.
+
+The four queries passed offline validation using GraphQL.js 16.11.0 against GitHub's published SDL, SHA-256 `2ac035457a29da13138c5172e38f66d8ab23b24170de7d8584dc7cb9af88d831`. GraphQL.js was used from a temporary directory, with no repository dependency added. Schema references cover [Projects types and connections](https://docs.github.com/en/graphql/reference/projects), [cursor pagination](https://docs.github.com/en/graphql/guides/using-pagination-in-the-graphql-api), [DateTime](https://docs.github.com/en/graphql/reference/other#datetime), and the [public SDL](https://docs.github.com/en/graphql/overview/public-schema). No authorized live synthetic board was identified. Live metadata, API visibility and product approval remain pending.
+
+### Completeness and data boundaries
+
+Field and item page sizes are 50. Item field-value pages use 15. All pages, including nested continuations and retries, share a limit of 100 HTTP attempts and a 30-second transport deadline. The adapter requires a terminal page, valid forward cursors and consistent totals on every connection. Missing or repeated cursors, repeated card or single-select value IDs, null nodes, redacted content, incorrect identities, partial errors or exhausted budgets yield no snapshot. An absent assignment is meaningful only after the nested traversal completes. A present assignment row with a null option ID is treated as an invalid response. Multiple distinct assignment rows are preserved for DP-03A to classify as ambiguous.
+
+The stable identity is the board card ID. The content ID is unnecessary for this projection. Issues and pull requests qualify by content update or close time. Draft issues use content update time. UTC timestamps with `Z` are validated against the calendar and normalized to epoch milliseconds. Fractional seconds are truncated to milliseconds. The card update time only checks nested continuity and never substitutes for content activity. The existing policy evaluates the half-open reporting window. Current assignments provide no evidence of ownership during a historical window, and pagination with these consistency checks provides no transactional GitHub snapshot.
+
+Descriptions, assignees, labels, URLs and unrelated option names are outside the queries. The server must keep the board snapshot private. The [integration tests](../../scripts/test-github-selector.mjs) pass the real adapter output through DP-03A and verify that the other client's sentinel content is absent from the result and diagnostic counts. Actual model payload minimization and production tenant boundaries remain unverified in this slice.
+
+### Independent work and Phase 2C.2B
+
+A teammate can independently reproduce the fixture with the assignment on item field-value page two, then remove its continuation cursor and record that the connector returns no snapshot. This is a proposed GitHub Projects task with versioned evidence. The original academic specification and original professor feedback remained unavailable for independent review. Earlier documented academic requirements and team-confirmed planning assumptions still apply.
+
+After a separate review, Phase 2C.2B must approve and verify the selector on authorized metadata, resolve agency and board access and the canonical window, and call this same adapter and the DP-03A policy before any model input in manual and scheduled flows. It must test provider inputs with stubs and preserve the legacy path for non-enrolled clients. Unique active assignments must be enforced atomically before enrollment.
+
+### Validation and security review
+
+The final local checks passed with 17 connector tests, 21 eligibility tests, 8 GraphQL security tests and 5 rate-limit tests. The full Node suite passed 130 tests. `npm run check` passed lint, TypeScript, Server Action validation and the production build on loopback settings. Strict TypeScript validation of the affected Edge modules also passed. `npm run test:e2e` passed 10 desktop and mobile scenarios with local substitutes. `npm run test:docs` verified 463 local links and anchors. `git diff --check` passed.
+
+The manual review traced the exact query gate, unchanged source-code prohibitions, bound variables, retry budget, refusal to follow redirects, identity and completeness checks, and safe error projection. It verified that selector HTTP and GraphQL failures cannot return the upstream error text through the adapter. Codex Security could not start because Windows selected the Microsoft Store Python alias. No machine-wide setting was changed.
