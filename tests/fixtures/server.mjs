@@ -4,16 +4,20 @@ import { randomUUID } from 'node:crypto';
 export const ids = {
   user: '11111111-1111-4111-8111-111111111111', agency: '22222222-2222-4222-8222-222222222222',
   client: '33333333-3333-4333-8333-333333333333', report: '44444444-4444-4444-8444-444444444444',
+  sibling: '33333333-3333-4333-8333-333333333334', template: '33333333-3333-4333-8333-333333333335',
+  config: '33333333-3333-4333-8333-333333333336', siblingConfig: '33333333-3333-4333-8333-333333333337',
   token: '55555555-5555-4555-8555-555555555555', expired: '66666666-6666-4666-8666-666666666666',
   revoked: '77777777-7777-4777-8777-777777777777',
 };
 const timestamp = '2026-11-17T10:00:00Z';
 const user = { id: ids.user, aud: 'authenticated', role: 'authenticated', email: 'manager@example.test',
   app_metadata: { provider: 'email', providers: ['email'] }, user_metadata: { full_name: 'Test Manager' }, created_at: timestamp };
-let tables, scenario, functionCalls;
+let tables, scenario, functionCalls, previewRequests, previewGates;
 function reset(options = {}) {
   scenario = options;
   functionCalls = [];
+  previewRequests = [];
+  previewGates = new Map();
   tables = {
     agencies: [{ id: ids.agency, user_id: ids.user, name: 'Test Agency', onboarding_started_at: null }],
     github_integrations: options.connected ? [{ id: 'integration', agency_id: ids.agency, github_username: 'fixture-user', is_valid: true }] : [],
@@ -21,6 +25,20 @@ function reset(options = {}) {
     report_template_versions: [], report_config_current: [], report_config_versions: [],
     sprint_metrics: [], report_tasks: [], delivery_logs: [], portal_tokens: [], success_metrics: [],
   };
+  if (options.preview) {
+    tables.clients = [
+      { ...makeClient(), name: 'Atelier Norte (dados sintéticos)' },
+      { ...makeClient(), id: ids.sibling, name: 'Estúdio Sul (dados sintéticos)' },
+    ];
+    const template = { id: ids.template, agency_id: ids.agency, template_id: '33333333-3333-4333-8333-333333333338',
+      revision: 2, language: 'en', tone: 'formal', detail: 'brief', sections: ['next_steps', 'done', 'blockers'] };
+    tables.report_template_versions.push(template);
+    for (const [client_id, id, revision, tone] of [[ids.client, ids.config, 3, 'casual'], [ids.sibling, ids.siblingConfig, 1, 'formal']]) {
+      tables.report_config_versions.push({ client_id, id, revision, agency_id: ids.agency, template_version_id: ids.template,
+        language: 'en', tone, detail: 'detailed', weekly_day: 1, weekly_hour_utc: 9 });
+      tables.report_config_current.push({ client_id, agency_id: ids.agency, version_id: id });
+    }
+  }
 }
 function makeClient() {
   return { id: ids.client, agency_id: ids.agency, name: 'Test Client', company_name: 'Test Company', email: 'client@example.test', language: 'pt', communication_tone: 'formal', github_project_id: 'PVT_fixture', github_project_title: 'Fixture Project', column_mapping: { done: ['Done'], in_progress: ['In Progress'], blocked: [] }, auto_send_enabled: false, schedule_day_of_week: 5, schedule_hour_utc: 9, portal_token: ids.token, created_at: timestamp };
@@ -49,8 +67,10 @@ const server = http.createServer(async (req, res) => {
   let text = ''; for await (const chunk of req) text += chunk;
   const body = text ? JSON.parse(text) : {};
   if (url.pathname === '/__test/reset') { reset(body); return send({ ok: true }); }
-  if (url.pathname === '/__test/state') return send({ tables, functionCalls });
+  if (url.pathname === '/__test/state') return send({ tables, functionCalls, previewRequests });
   if (url.pathname === '/__test/config-race') { scenario.configRace = true; return send({ ok: true }); }
+  if (url.pathname === '/__test/preview-next') { scenario.previewNext = body; return send({ ok: true }); }
+  if (url.pathname === '/__test/preview-release') { previewGates.get(body.sequence)?.(); return send({ ok: true }); }
   if (url.pathname === '/health') return send({ ok: true });
   if (url.pathname === '/auth/v1/signup') return send({ ...user, email: body.email, identities: [] });
   if (url.pathname === '/auth/v1/token') {
@@ -101,6 +121,41 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/functions/v1/')) {
     const fn = url.pathname.split('/').at(-1);
     functionCalls.push(fn);
+    if (fn === 'preview-report') {
+      const authenticated = req.headers.authorization?.startsWith('Bearer ') && req.headers.authorization.endsWith('.fixture-signature');
+      previewRequests.push({ body, authenticated: !!authenticated });
+      res.setHeader('Cache-Control', 'no-store');
+      if (!authenticated) return send({ code: 'unauthenticated' }, 401);
+      const next = scenario.previewNext ?? {};
+      scenario.previewNext = null;
+      if (next.code) return send({ code: next.code, message: 'CONFIDENTIAL_EXCLUDED_SENTINEL' }, next.status ?? 409);
+      if (next.malformed) return send({ tasks: [{ title: 'CONFIDENTIAL_EXCLUDED_SENTINEL' }] });
+      const pointer = tables.report_config_current.find(row => row.client_id === body.clientId);
+      const config = tables.report_config_versions.find(row => row.id === pointer?.version_id);
+      if (!config) return send({ code: 'not_found' }, 404);
+      if (body.configVersionId !== config.id) return send({ code: 'config_stale' }, 409);
+      if (body.window !== 'latest_closed_week') return send({ code: 'invalid_window' }, 400);
+      const { id, language, tone, detail, template_version_id } = config;
+      const { sections } = tables.report_template_versions.find(row => row.id === template_version_id);
+      const titles = next.empty ? [] : next.titles ?? (body.clientId === ids.client
+        ? ['Rever a navegação do catálogo', 'Documentar os critérios de publicação da nova página']
+        : ['Validar a entrega do Estúdio Sul']);
+      const tasks = titles.map((title, i) => ({ evidenceId: `task-${i + 1}`, title, status: i ? 'in_progress' : 'done' }));
+      if (next.gate) {
+        const sequence = previewRequests.length;
+        await new Promise(resolve => {
+          const release = () => { clearTimeout(timer); previewGates.delete(sequence); resolve(); };
+          const timer = setTimeout(release, 10000);
+          previewGates.set(sequence, release);
+        });
+      }
+      return send({ configVersionId: id, templateVersionId: template_version_id, outcome: tasks.length ? 'eligible' : 'empty',
+        window: { start: '2026-12-07T09:00:00.000Z', end: '2026-12-14T09:00:00.000Z' },
+        presentation: { language, tone, detail, sections }, tasks, eligibleTaskCount: tasks.length,
+        exclusions: { missing_assignment: 2, ambiguous_assignment: 1, unknown_assignment_option: 0, unsupported_item_type: 0,
+          invalid_activity: 0, out_of_period: 3, invalid_item_data: 0 }, previewFingerprint: 'v1.' + 'a'.repeat(64),
+        rawContext: { boardId: 'CONFIDENTIAL_EXCLUDED_SENTINEL' } });
+    }
     if (fn === 'onboarding-chat') {
       tables.github_integrations = [{ github_username: 'fixture-user', is_valid: true }];
       return send({ reply: 'Ligação de teste validada. Seleciona o board.', github_status: { is_connected: true, username: 'fixture-user' } });

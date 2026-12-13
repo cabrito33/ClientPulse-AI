@@ -3,6 +3,8 @@ import fs from 'node:fs/promises';
 
 const fixture = 'http://127.0.0.1:54329';
 const clientId = '33333333-3333-4333-8333-333333333333';
+const siblingId = '33333333-3333-4333-8333-333333333334';
+const configId = '33333333-3333-4333-8333-333333333336';
 const token = '55555555-5555-4555-8555-555555555555';
 
 async function capture(page: Page, name: string, info: TestInfo) {
@@ -182,4 +184,196 @@ test('Versioned settings reuse templates, reconcile conflicts and leave reports 
   expect(after.functionCalls).toEqual([]);
   await page.goto('/dashboard/clients/99999999-9999-4999-8999-999999999999/report-settings');
   await expect(page.getByText('Sem acesso', { exact: false })).toBeVisible();
+});
+
+const reportSettings = (id = clientId) => `/dashboard/clients/${id}/report-settings`;
+const reportPreview = (page: Page) => page.getByRole('region', { name: 'Pré-visualização das tarefas' });
+
+test('Pré-visualização · revisões guardadas, dados isolados e janela UTC', async ({ page, request }, info) => {
+  await request.post(`${fixture}/__test/reset`, { data: { preview: true, seed: true, connected: true } });
+  const state = async () => (await request.get(`${fixture}/__test/state`)).json();
+  await login(page, reportSettings());
+  const preview = reportPreview(page);
+  await expect(preview).toContainText('Pede uma pré-visualização');
+  await page.getByRole('combobox', { name: 'Tom', exact: true }).selectOption('executive');
+  await expect(preview).toContainText('Alterações por guardar');
+  const beforeFirst = await state();
+  const response = page.waitForResponse('/api/report-preview');
+  const load = preview.getByRole('button', { name: 'Pré-visualizar tarefas' });
+  await load.focus();
+  await expect(load).toBeFocused();
+  await page.keyboard.press('Enter');
+  const result = await response;
+  expect(result.headers()['cache-control']).toContain('no-store');
+  expect(await result.text()).not.toContain('CONFIDENTIAL_EXCLUDED_SENTINEL');
+  await expect(preview.getByRole('heading', { name: '2 tarefas elegíveis' })).toBeVisible();
+  await expect(preview).toContainText('Revisão 3');
+  await expect(preview).toContainText('Revisão 2');
+  await expect(preview).toContainText('Inglês · Informal · Detalhado');
+  await expect(preview.getByRole('list', { name: 'Secções do relatório' }).getByRole('listitem'))
+    .toHaveText(['Próximos passos', 'Conclusões', 'Bloqueios']);
+  await expect(preview.locator('time').first()).toHaveAttribute('datetime', '2026-12-07T09:00:00.000Z');
+  await expect(preview.locator('time').last()).toHaveAttribute('datetime', '2026-12-14T09:00:00.000Z');
+  await expect(preview).toContainText('Período (UTC)');
+  await expect(preview).toContainText('Rever a navegação do catálogo');
+  await expect(preview).not.toContainText('Validar a entrega do Estúdio Sul');
+  await expect(page.getByText('Exemplo com dados fictícios')).toBeVisible();
+  await expect(page.locator('body')).not.toContainText(/CONFIDENTIAL_EXCLUDED_SENTINEL|v1\.aaaaaaaa/);
+  expect((await state()).previewRequests).toEqual([{ body: {
+    clientId, configVersionId: configId, window: 'latest_closed_week',
+  }, authenticated: true }]);
+  const afterFirst = await state();
+  expect(afterFirst.tables).toEqual(beforeFirst.tables);
+  expect(afterFirst.functionCalls.slice(beforeFirst.functionCalls.length)).toEqual(['preview-report']);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+  if (process.env.DP04_SCREENSHOTS) {
+    await page.evaluate(() => document.fonts.ready);
+    await fs.mkdir(process.env.DP04_SCREENSHOTS, { recursive: true });
+    const path = `${process.env.DP04_SCREENSHOTS}/report-preview-${info.project.name}.png`;
+    if (info.project.name === 'mobile') await preview.screenshot({ path, animations: 'disabled' });
+    else {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path, animations: 'disabled', fullPage: true });
+    }
+  }
+
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Abrir menu' }).click({ timeout: 10000 });
+  await page.getByRole('link', { name: 'Visão geral', exact: true }).click({ timeout: 10000 });
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await page.locator(`a[href="/dashboard/clients/${siblingId}"]`).first().click({ timeout: 10000 });
+  await expect(page).toHaveURL(new RegExp(`/dashboard/clients/${siblingId}$`));
+  await page.getByRole('link', { name: 'Configuração de relatórios' }).click({ timeout: 10000 });
+  await expect(page).toHaveURL(new RegExp(`${reportSettings(siblingId)}$`));
+  await expect(preview).toContainText('Estúdio Sul');
+  await expect(preview).not.toContainText('Rever a navegação do catálogo');
+  const beforeSecond = await state();
+  await preview.getByRole('button', { name: 'Pré-visualizar tarefas' }).click();
+  await expect(preview).toContainText('Validar a entrega do Estúdio Sul');
+  await expect(preview).not.toContainText('Rever a navegação do catálogo');
+  const after = await state();
+  expect(after.functionCalls.slice(beforeSecond.functionCalls.length)).toEqual(['preview-report']);
+  expect(after.functionCalls.every((fn: string) => ['preview-report', 'github-sync'].includes(fn))).toBe(true);
+  expect(after.tables).toEqual(beforeSecond.tables);
+});
+
+test('Pré-visualização · configuração em falta, resultado vazio e falhas distintas', async ({ page, request }) => {
+  await request.post(`${fixture}/__test/reset`, { data: { seed: true } });
+  await login(page, reportSettings());
+  const preview = reportPreview(page);
+  await expect(preview).toContainText('Guarda uma configuração');
+  await expect(preview.getByRole('button')).toHaveCount(0);
+  await request.post(`${fixture}/__test/reset`, { data: { preview: true } });
+  await page.reload();
+  const next = (data: object) => request.post(`${fixture}/__test/preview-next`, { data });
+  await next({ empty: true });
+  await preview.getByRole('button', { name: 'Pré-visualizar tarefas' }).click();
+  await expect(preview.getByRole('heading', { name: '0 tarefas elegíveis' })).toBeVisible();
+  await expect(preview).toContainText('Período (UTC)');
+  await expect(preview.getByText('Atribuição ambígua', { exact: true })).toBeVisible();
+  for (const [fixtureReply, message] of [
+    [{ code: 'managed_assignment_required' }, 'ainda não tem uma atribuição ativa'],
+    [{ code: 'assignment_mismatch' }, 'já não corresponde à configuração do cliente'],
+    [{ code: 'selection_invalid' }, 'regra de seleção de tarefas é inválida'],
+    [{ code: 'retrieval_failed', status: 503 }, 'ler todas as tarefas do board'],
+    [{ code: 'status_unavailable' }, 'estados das tarefas não estão disponíveis'],
+    [{ code: 'integration_unavailable' }, 'ligação ao GitHub não está disponível'],
+    [{ code: 'rollout_disabled' }, 'ainda não está ativa neste ambiente'],
+    [{ code: 'assignment_changed' }, 'atribuição mudou durante a consulta'],
+    [{ code: 'preview_unavailable', status: 503 }, 'Não foi possível carregar a pré-visualização'],
+    [{ malformed: true }, 'Não foi possível carregar a pré-visualização'],
+  ] as const) {
+    await next(fixtureReply);
+    await preview.getByRole('button', { name: /Atualizar pré-visualização|Tentar novamente/ }).click();
+    await expect(preview.getByRole('alert')).toContainText(message);
+    await expect(preview).not.toContainText(/tarefas elegíveis|Período \(UTC\)|CONFIDENTIAL_EXCLUDED_SENTINEL/);
+  }
+  await preview.getByRole('button', { name: 'Tentar novamente' }).click();
+  await expect(preview.getByRole('heading', { name: '2 tarefas elegíveis' })).toBeVisible();
+  await next({ code: 'not_found', status: 404 });
+  await preview.getByRole('button', { name: 'Atualizar pré-visualização' }).click();
+  await expect(preview.getByRole('alert')).toContainText('Não tens acesso');
+  await expect(preview).not.toContainText('Rever a navegação do catálogo');
+  await page.context().clearCookies();
+  await preview.getByRole('button', { name: 'Tentar novamente' }).click();
+  await expect(preview.getByRole('alert')).toContainText('A sessão terminou');
+  await expect(preview).not.toContainText('Rever a navegação do catálogo');
+});
+
+test('Pré-visualização · cancelamento, pedidos fora de ordem e títulos como texto', async ({ page, request }) => {
+  await request.post(`${fixture}/__test/reset`, { data: { preview: true } });
+  await login(page, reportSettings());
+  const preview = reportPreview(page);
+  const input = { clientId, configVersionId: configId, window: 'latest_closed_week' };
+  const forged = await page.request.post('/api/report-preview', { data: { ...input, agencyId: 'private' } });
+  expect(forged.status()).toBe(400);
+  expect(await forged.json()).toEqual({ code: 'invalid_request' });
+  const requests = async () => (await (await request.get(`${fixture}/__test/state`)).json()).previewRequests;
+  expect(await requests()).toEqual([]);
+
+  await request.post(`${fixture}/__test/preview-next`, { data: { gate: true, titles: ['Resposta antiga em trânsito'] } });
+  await preview.getByRole('button', { name: 'Pré-visualizar tarefas' }).click();
+  await expect(preview.locator('[aria-live="polite"]')).toContainText('A consultar as tarefas');
+  await expect.poll(async () => (await requests()).length).toBe(1);
+  await preview.getByRole('button', { name: 'Cancelar pedido' }).click();
+  const title = '<strong>Texto sintético</strong> com um título suficientemente comprido para quebrar em mobile.';
+  await request.post(`${fixture}/__test/preview-next`, { data: { titles: [title] } });
+  await preview.getByRole('button', { name: 'Pré-visualizar tarefas' }).click();
+  await expect(preview.getByRole('heading', { name: '1 tarefa elegível' })).toBeVisible();
+  await request.post(`${fixture}/__test/preview-release`, { data: { sequence: 1 } });
+  await expect(preview.getByText(title, { exact: true })).toBeVisible();
+  await expect(preview.locator('strong')).toHaveCount(0);
+  await expect(preview.getByRole('link')).toHaveCount(0);
+  await expect(preview).not.toContainText('Resposta antiga em trânsito');
+  expect((await requests()).map((entry: { body: unknown }) => entry.body)).toEqual([input, input]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+});
+
+test('Pré-visualização · revisão desatualizada, gravação e conflito', async ({ page, request }) => {
+  await request.post(`${fixture}/__test/reset`, { data: { preview: true } });
+  await login(page, reportSettings());
+  const preview = reportPreview(page);
+  const tone = page.getByRole('combobox', { name: 'Tom', exact: true });
+  const begin = () => preview.getByRole('button', { name: 'Pré-visualizar tarefas' }).click();
+  const save = () => page.getByRole('button', { name: 'Guardar configuração' }).click();
+  await begin();
+  await expect(preview).toContainText('2 tarefas elegíveis');
+  const concurrent = await request.post(`${fixture}/rest/v1/rpc/save_report_configuration`, { data: {
+    p_client_id: clientId, p_expected_version_id: configId, p_template_version_id: '33333333-3333-4333-8333-333333333335',
+    p_language: 'en', p_tone: 'formal', p_detail: 'detailed', p_weekly_day: 1, p_weekly_hour_utc: 9,
+  } });
+  expect(concurrent.ok()).toBe(true);
+  const latest = await concurrent.json();
+  await tone.selectOption('executive');
+  await preview.getByRole('button', { name: 'Atualizar pré-visualização' }).click();
+  await expect(preview.getByRole('alert')).toContainText('A configuração guardada mudou');
+  await expect(preview).not.toContainText('Rever a navegação do catálogo');
+  await preview.getByRole('button', { name: 'Recarregar configuração' }).click();
+  await expect(preview).toContainText('Pede uma pré-visualização');
+  await expect(tone).toHaveValue('executive');
+  await begin();
+  await expect(preview).toContainText('Revisão 4');
+  await expect(preview).toContainText('Inglês · Formal · Detalhado');
+  const state = async () => (await (await request.get(`${fixture}/__test/state`)).json());
+  expect((await state()).previewRequests.map((row: { body: { configVersionId: string } }) => row.body.configVersionId))
+    .toEqual([configId, configId, latest]);
+
+  await save();
+  await expect(page.getByText('Configuração v5 guardada.')).toBeVisible();
+  await expect(preview).toContainText('Pede uma pré-visualização');
+  await expect(preview).not.toContainText('Rever a navegação do catálogo');
+  await begin();
+  await expect(preview).toContainText('Revisão 5');
+  await expect(preview).toContainText('Inglês · Executivo · Detalhado');
+  await request.post(`${fixture}/__test/config-race`);
+  await tone.selectOption('casual');
+  await save();
+  await expect(page.getByText('A configuração mudou enquanto editavas.', { exact: false })).toBeVisible();
+  await expect(preview.getByRole('button', { name: 'Pré-visualizar tarefas' })).toBeDisabled();
+  await expect(preview).not.toContainText('Rever a navegação do catálogo');
+  await expect(tone).toHaveValue('casual');
+  await page.getByRole('button', { name: 'Usar a revisão atual como base' }).click();
+  await begin();
+  await expect(preview).toContainText('Revisão 6');
+  await expect(preview).toContainText('Inglês · Formal · Detalhado');
+  expect((await state()).functionCalls.every((fn: string) => fn === 'preview-report')).toBe(true);
 });

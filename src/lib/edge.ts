@@ -19,6 +19,31 @@ export interface EdgeFunctionError {
   statusCode?: number;
 }
 
+function postEdgeFunction(url: string, key: string, name: string, jwt: string, body: unknown, signal: AbortSignal, redirect?: RequestRedirect) {
+  return fetch(`${url.replace(/\/$/, "")}/functions/v1/${name}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${jwt}`, apikey: key },
+    body: body ? JSON.stringify(body) : undefined,
+    signal,
+    redirect,
+    cache: "no-store",
+  });
+}
+
+export async function invokeReportPreview(body: unknown, signal: AbortSignal) {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !key) throw new Error("Unconfigured preview");
+  const supabase = await createClient();
+  const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError && (sessionError.status ?? 500) >= 500) throw sessionError;
+  if (!session?.access_token) return null;
+  const jwt = session.access_token;
+  const { data: { user }, error } = await supabase.auth.getUser(jwt);
+  if (error && (error.status ?? 500) >= 500) throw error;
+  return user && !error ? postEdgeFunction(url, key, "preview-report", jwt, body, signal, "error") : null;
+}
+
 /**
  * Invokes a Supabase Edge Function from the server context using the current user's session.
  */
@@ -48,27 +73,13 @@ export async function invokeEdgeFunction<T = unknown>(
     throw new Error("Sessão expirada ou utilizador não autenticado. Por favor, faz login novamente.");
   }
 
-  // 2. Build Edge Function URL
-  const baseUrl = supabaseUrl.replace(/\/$/, "");
-  const functionUrl = `${baseUrl}/functions/v1/${functionName}`;
-
-  // 3. Setup timeout controller
+  // 2. Setup timeout controller
   const controller = new AbortController();
   const timeoutMs = options?.timeoutMs ?? 60000;
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const res = await fetch(functionUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${jwt}`,
-        apikey: anonKey,
-      },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: controller.signal,
-      cache: "no-store",
-    });
+    const res = await postEdgeFunction(supabaseUrl, anonKey, functionName, jwt, body, controller.signal);
 
     clearTimeout(timeoutId);
 
