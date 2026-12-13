@@ -119,13 +119,15 @@ SQL
 
 check_scheduler
 mapfile -t migrations < <(find "$repo/supabase/migrations" -maxdepth 1 -name '*.sql' | LC_ALL=C sort)
-test "${#migrations[@]}" -eq 17
+test "${#migrations[@]}" -eq 18
+assignment="${migrations[17]}"
+test "$(basename "$assignment")" = 20261213185138_atomic_report_assignments.sql
 config="${migrations[16]}"
 test "$(basename "$config")" = 20261210190000_versioned_report_configurations.sql
 final="${migrations[15]}"
 test "$(basename "$final")" = 20261210160004_enforce_tenant_reference_integrity.sql
 for migration in "${migrations[@]}"; do
-  if [[ "$mode" != clean && "$migration" == "$final" ]]; then break; fi
+  if [[ "$mode" != clean && "$migration" == "$final" ]] || [[ "$migration" == "$assignment" ]]; then break; fi
   echo "Applying $(basename "$migration")"
   db_sql < "$migration"
 done
@@ -181,13 +183,36 @@ SQL
   else
     db_sql < "$final"
     db_sql < "$config"
+    test "$(db_sql -Atc 'SELECT count(*) FROM public.report_config_versions')" = 0
+    db_sql < "$repo/supabase/tests/fixtures/assignment_upgrade_intents.sql"
+    snapshot_settings() {
+      for table in report_templates report_template_versions report_config_versions report_config_current; do
+        db_sql -Atc "SELECT '$table', to_jsonb(t) FROM public.$table t ORDER BY to_jsonb(t);"
+      done
+    }
+    snapshot_settings > "$stack/settings-before"
+    echo "Applying $(basename "$assignment") to saved historical intent"
+    db_sql < "$assignment"
+    snapshot_settings > "$stack/settings-after"
+    cmp "$stack/settings-before" "$stack/settings-after"
+    test "$(db_sql -Atc 'SELECT count(*) FROM public.report_config_versions')" = 2
+    echo "PASS: both overlapping saved intents and all four configuration table snapshots preserved"
   fi
   snapshot_data > "$stack/data-after"
   cmp "$stack/data-before" "$stack/data-after"
   echo "PASS: unchanged historical snapshots for all eleven tables"
 fi
 
+if [[ "$mode" == clean ]]; then
+  supabase gen types --lang typescript --schema public --workdir "$stack" > "$stack/pre-assignment-types.ts"
+  echo "Applying $(basename "$assignment")"
+  db_sql < "$assignment"
+fi
+
 if [[ "$mode" != upgrade-dirty ]]; then
+  test "$(db_sql -Atc 'SELECT count(*) FROM report_assignment_private.active_assignments')" = 0
+  test "$(db_sql -Atc 'SELECT count(*) FROM report_assignment_private.board_fields')" = 0
+  echo 'PASS: no implicit enrollment or approved field created'
   db_sql <<'SQL'
 DO $check$
 BEGIN
@@ -210,8 +235,12 @@ BEGIN
 END
 $check$;
 SQL
-  test "$(db_sql -Atc 'SELECT count(*) FROM public.report_config_versions')" = 0
-  test "$(db_sql -Atc 'SELECT count(*) FROM public.report_templates')" = 0
+  if [[ "$mode" == clean ]]; then
+    test "$(db_sql -Atc 'SELECT count(*) FROM public.report_config_versions')" = 0
+    test "$(db_sql -Atc 'SELECT count(*) FROM public.report_templates')" = 0
+  fi
+  { echo 'BEGIN;'; cat "$repo/supabase/tests/fixtures/report_assignment_fixture.sql" \
+      "$repo/supabase/tests/report_assignment_test.sql"; echo 'ROLLBACK;'; } | db_sql
   for suite in rls_isolation_test.sql tenant_integrity_test.sql tenant_integrity_update_test.sql config_versions_test.sql; do
     echo "Executing $suite"
     db_sql < "$repo/supabase/tests/$suite"
@@ -225,7 +254,17 @@ if [[ "$mode" == clean ]]; then
   node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" config
   source "$repo/supabase/tests/config_concurrency.sh"
   node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" dp02
+  node "$repo/supabase/tests/tenant_integrity_postgrest_test.mjs" "$stack/status.json" assignments
+  source "$repo/supabase/tests/report_assignment_concurrency.sh"
   supabase gen types --lang typescript --schema public --workdir "$stack" > "$stack/types.ts"
+  node - "$stack/pre-assignment-types.ts" "$stack/types.ts" "$repo/src/types/database.types.ts" <<'JS'
+const fs = require("node:fs");
+const [before, after, tracked] = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8"));
+const relationship = /(foreignKeyName:\s*"report_config_current_agency_id_client_id_version_id_fkey"[^}]*?isOneToOne:\s*)(true|false)/;
+if (before.match(relationship)?.[2] !== "false" || tracked.match(relationship)?.[2] !== "true" ||
+    after !== before.replace(relationship, "$1true")) throw new Error("Unexpected generated public type change");
+console.log("PASS: regenerated types match the tracked one-to-one relationship and contain no other public change");
+JS
   # Emit only the newly generated public type declarations, never row data.
   node - "$stack/types.ts" <<'JS'
 const source = require("node:fs").readFileSync(process.argv[2], "utf8");
