@@ -119,7 +119,9 @@ SQL
 
 check_scheduler
 mapfile -t migrations < <(find "$repo/supabase/migrations" -maxdepth 1 -name '*.sql' | LC_ALL=C sort)
-test "${#migrations[@]}" -eq 21
+test "${#migrations[@]}" -eq 22
+correction="${migrations[21]}"
+test "$(basename "$correction")" = 20261213221810_report_revision_corrections.sql
 review_lookup="${migrations[20]}"
 test "$(basename "$review_lookup")" = 20261213214645_read_report_review_target.sql
 provenance="${migrations[19]}"
@@ -203,6 +205,7 @@ SQL
     echo "Applying $(basename "$provenance") to preserved reports and settings"
     db_sql < "$provenance"
     db_sql < "$review_lookup"
+    db_sql < "$correction"
     snapshot_settings > "$stack/settings-after"
     cmp "$stack/settings-before" "$stack/settings-after"
     test "$(db_sql -Atc 'SELECT count(*) FROM public.report_config_versions')" = 2
@@ -223,6 +226,8 @@ if [[ "$mode" == clean ]]; then
   db_sql < "$provenance"
   echo "Applying $(basename "$review_lookup")"
   db_sql < "$review_lookup"
+  echo "Applying $(basename "$correction")"
+  db_sql < "$correction"
 fi
 
 if [[ "$mode" != upgrade-dirty ]]; then
@@ -288,6 +293,8 @@ const relationship = /(foreignKeyName:\s*"report_config_current_agency_id_client
 const resolver = /"?resolve_report_generation_context"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*Json\s*[;,]?\s*\}[;,]?/;
 const provenance = /"?persist_report_revision"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*string\s*[;,]?\s*\}[;,]?/;
 const reviewLookup = /"?read_report_review_target"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*Json\s*[;,]?\s*\}[;,]?/;
+const editing = ["read_report_revision", "correct_report_revision"].map(name =>
+  new RegExp(`"?${name}"?\\s*:\\s*\\{\\s*Args:\\s*\\{([^}]*)\\}\\s*[;,]?\\s*Returns:\\s*Json\\s*[;,]?\\s*\\}[;,]?`));
 for (const source of [after, tracked]) {
   const match = resolver.exec(source);
   const argumentsText = match?.[1].replace(/[\s;"']/g, "").split(",").filter(Boolean).join(",");
@@ -303,13 +310,14 @@ const rpcArgs = (source, signature) => {
   return [...args.matchAll(/["']?(p_\w+)["']?\s*:\s*(\w+)(?:\s*\|\s*null)?/g)]
     .map(match => `${match[1]}:${match[2]}`).sort().join(",");
 };
-for (const signature of [provenance, reviewLookup]) {
+for (const signature of [provenance, reviewLookup, ...editing]) {
   const actual = rpcArgs(after, signature);
   const expected = rpcArgs(tracked, signature);
   if (actual !== expected) throw new Error(`Generated RPC signature differs: generated ${actual}; tracked ${expected}`);
 }
 if (before.match(relationship)?.[2] !== "false" || tracked.match(relationship)?.[2] !== "true" ||
-    after.replace(resolver, "").replace(provenance, "").replace(reviewLookup, "").replace(/\s/g,"") !== before.replace(relationship, "$1true").replace(/\s/g,"")) {
+    [resolver, provenance, reviewLookup, ...editing].reduce((source, signature) => source.replace(signature, ""), after)
+      .replace(/\s/g,"") !== before.replace(relationship, "$1true").replace(/\s/g,"")) {
   throw new Error("Unexpected generated public type change");
 }
 console.log("PASS: regenerated types match the tracked relationship and service RPCs with no other public change");
@@ -318,7 +326,8 @@ JS
   node - "$stack/types.ts" <<'JS'
 const source = require("node:fs").readFileSync(process.argv[2], "utf8");
 for (const name of ["report_templates", "report_template_versions", "report_config_versions",
-                    "report_config_current", "save_report_template", "save_report_configuration", "persist_report_revision", "read_report_review_target"]) {
+                    "report_config_current", "save_report_template", "save_report_configuration", "persist_report_revision",
+                    "read_report_review_target", "read_report_revision", "correct_report_revision"]) {
   const match = new RegExp('(?:^|[\\s{;,])["\']?'+name+'["\']?\\s*:\\s*\\{').exec(source);
   if (!match) throw new Error("Missing declaration for " + name);
   const start = match.index + match[0].length - 1;
@@ -387,8 +396,16 @@ SQL
   if ! wait "$edge_assignment_pid"; then cat "$stack/assignment-phase.log"; exit 1; fi
   cat "$stack/assignment-phase.log"
   db_sql -v fixture_proof="$(cat "$stack/generation-proof.json")" < "$repo/supabase/tests/report_generation_persistence_test.sql"
+  echo 'PASS: isolated generation changes only its expected provenance and synthetic settings'
+  source "$repo/supabase/tests/report_revision_contention.sh"
+  review_test="$repo/supabase/tests/report_revision_edge_integration.ts"
+  deno check --no-lock --node-modules-dir=none "$review_test"
+  deno run "${edge_options[@]}" --allow-read="$stack/status.json,$edge_auth,$stack/generation-proof.json" \
+    --allow-write="$stack/revision-proof.json" --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY \
+    "$review_test" "$stack/status.json" "$edge_auth" "$stack/generation-proof.json" "$stack/revision-proof.json"
+  db_sql -v revision_proof="$(cat "$stack/revision-proof.json")" < "$repo/supabase/tests/report_revision_correction_test.sql"
   snapshot_tables "${legacy_tables[@]}" > "$stack/legacy-after"
   cmp "$stack/legacy-before" "$stack/legacy-after"
-  echo 'PASS: isolated generation changes only its expected provenance and synthetic settings; legacy reports, tasks, portal, metrics, clients, audit and delivery remain unchanged'
+  echo 'PASS: generation and corrections leave legacy reports, tasks, portal, metrics, clients, audit and delivery unchanged'
 fi
 check_scheduler
