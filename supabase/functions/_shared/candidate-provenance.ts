@@ -1,4 +1,5 @@
-import { candidateEvidenceId, candidateLimits, candidateSectionTypes, validateCandidate, type Candidate } from "./claim-validator.ts";
+import { candidateEvidenceId, candidateLimits, candidateSectionTypes, validateCandidate, validateStructuredCandidate,
+  type Candidate, type CandidateEvidence } from "./claim-validator.ts";
 
 type Evidence = { evidenceId: string; title: string; status: string };
 type Snapshot = {
@@ -78,7 +79,14 @@ export function compatibleEvidence(tasks: readonly Evidence[]) {
 }
 
 export function validatePersistableCandidate(raw: unknown, snapshot: Snapshot) {
-  const result = validateCandidate(raw, snapshot);
+  return checkPersistenceText(validateCandidate(raw, snapshot));
+}
+
+export function validatePersistedCandidate(raw: unknown, evidence: CandidateEvidence) {
+  return checkPersistenceText(validateStructuredCandidate(raw, evidence));
+}
+
+function checkPersistenceText<T extends ReturnType<typeof validateStructuredCandidate>>(result: T) {
   if (result.outcome === "requires_semantic_review" &&
       result.candidate.sections.some(section => section.claims.some(claim => !compatibleText(claim.text, candidateLimits.textLength)))) {
     return { outcome: "invalid", code: "invalid_schema" } as const;

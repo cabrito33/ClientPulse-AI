@@ -12,11 +12,11 @@ type Diagnostic = "invalid_schema" | "limit_exceeded" | "invalid_snapshot" | "un
 
 // The caller passes the same server-selected object that produced the provider input.
 // Its fingerprint binds the eligible projection to the tenant, configuration and reporting window.
-type TrustedEvidenceSnapshot = {
-  readonly previewFingerprint: string;
+export type CandidateEvidence = {
   readonly presentation: { readonly sections: readonly string[] };
   readonly tasks: readonly { readonly evidenceId: string }[];
 };
+type TrustedEvidenceSnapshot = CandidateEvidence & { readonly previewFingerprint: string };
 
 type Validation = { outcome: "invalid"; code: Diagnostic }
   | { outcome: "requires_semantic_review"; snapshotFingerprint: string; candidate: Candidate };
@@ -29,6 +29,13 @@ const onlyKeys = (value: Record<string, unknown>, keys: readonly string[]) => Ob
 export { evidenceId as candidateEvidenceId, limits as candidateLimits, sectionTypes as candidateSectionTypes };
 
 export function validateCandidate(raw: unknown, snapshot: TrustedEvidenceSnapshot): Validation {
+  const result = validateStructuredCandidate(raw, snapshot, fingerprint.test(snapshot.previewFingerprint));
+  return result.outcome === "invalid" ? result : { ...result, snapshotFingerprint: snapshot.previewFingerprint };
+}
+
+// Persisted revisions are bound by database scope and revision ID, including scheduled drafts with no preview.
+export function validateStructuredCandidate(raw: unknown, snapshot: CandidateEvidence, validBinding = true):
+  Extract<Validation, { outcome: "invalid" }> | { outcome: "requires_semantic_review"; candidate: Candidate } {
   if (typeof raw !== "string") return invalid("invalid_schema");
   if (raw.length > limits.bytes || new TextEncoder().encode(raw).byteLength > limits.bytes) return invalid("limit_exceeded");
   let root: unknown;
@@ -41,7 +48,7 @@ export function validateCandidate(raw: unknown, snapshot: TrustedEvidenceSnapsho
   if (root.sections.length > sectionTypes.length) return invalid("limit_exceeded");
 
   const pinned = snapshot.presentation.sections;
-  if (!fingerprint.test(snapshot.previewFingerprint) || !pinned.length || pinned.length > sectionTypes.length ||
+  if (!validBinding || !pinned.length || pinned.length > sectionTypes.length ||
       !pinned.every(isSection) || new Set(pinned).size !== pinned.length || snapshot.tasks.length > limits.evidenceEntries) {
     return invalid("invalid_snapshot");
   }
@@ -84,5 +91,5 @@ export function validateCandidate(raw: unknown, snapshot: TrustedEvidenceSnapsho
     }
     sections.push({ type: section.type, claims });
   }
-  return { outcome: "requires_semantic_review", snapshotFingerprint: snapshot.previewFingerprint, candidate: { sections } };
+  return { outcome: "requires_semantic_review", candidate: { sections } };
 }

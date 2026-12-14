@@ -119,7 +119,9 @@ SQL
 
 check_scheduler
 mapfile -t migrations < <(find "$repo/supabase/migrations" -maxdepth 1 -name '*.sql' | LC_ALL=C sort)
-test "${#migrations[@]}" -eq 21
+test "${#migrations[@]}" -eq 22
+correction="${migrations[21]}"
+test "$(basename "$correction")" = 20261213221810_report_revision_corrections.sql
 review_lookup="${migrations[20]}"
 test "$(basename "$review_lookup")" = 20261213214645_read_report_review_target.sql
 provenance="${migrations[19]}"
@@ -223,6 +225,8 @@ if [[ "$mode" == clean ]]; then
   db_sql < "$provenance"
   echo "Applying $(basename "$review_lookup")"
   db_sql < "$review_lookup"
+  echo "Applying $(basename "$correction")"
+  db_sql < "$correction"
 fi
 
 if [[ "$mode" != upgrade-dirty ]]; then
@@ -268,6 +272,60 @@ SQL
   done
 fi
 
+if [[ "$mode" == upgrade-clean ]]; then
+  # Apply DP-07A to a real existing DP-06 revision after rehearsing the legacy migration chain.
+  {
+    cat "$repo/supabase/tests/fixtures/report_revision_upgrade.sql" "$repo/supabase/tests/fixtures/generation_handler_fixture.sql"
+    cat <<'SQL'
+SELECT public.persist_report_revision(c.id, public.resolve_report_generation_context(c.agency_id,c.id),
+    '2026-11-30 09:00+00','2026-12-07 09:00+00',NULL,'scheduled',
+    '{"outcome":"requires_semantic_review","provider":"synthetic","promptVersion":"fixture-v1","validationPolicyVersion":"cp2-claims-pg-v1"}',
+    '[{"evidenceId":"task-1","title":"Historic evidence","status":"done"}]',
+    '{"sections":[{"type":"blockers","claims":[{"text":"Historic generated claim","evidenceIds":["task-1"]}]},
+        {"type":"next_steps","claims":[]},{"type":"done","claims":[]}]}')
+FROM public.clients c WHERE c.id='b3100000-0000-4000-8000-000000000001';
+SQL
+  } | db_sql
+  snapshot_provenance_upgrade() {
+    for table in windows revisions evidence claims claim_evidence; do
+      db_sql -Atc "SELECT '$table', to_jsonb(t)-ARRAY['context_digest','edited_by','edited_at','generation_revision_id',
+        'correction_outcome','correction_policy_version']
+        FROM report_provenance_private.$table t ORDER BY 2;"
+    done
+  }
+  snapshot_provenance_upgrade > "$stack/provenance-upgrade-before"
+  snapshot_data > "$stack/before-corrections-migration"
+  snapshot_settings > "$stack/before-corrections-settings"
+  db_sql < "$correction"
+  snapshot_provenance_upgrade > "$stack/provenance-upgrade-after"
+  cmp "$stack/provenance-upgrade-before" "$stack/provenance-upgrade-after"
+  snapshot_data > "$stack/after-corrections-migration"
+  snapshot_settings > "$stack/after-corrections-settings"
+  cmp "$stack/before-corrections-migration" "$stack/after-corrections-migration"
+  cmp "$stack/before-corrections-settings" "$stack/after-corrections-settings"
+  db_sql <<'SQL'
+DO $test$
+DECLARE
+    c constant uuid := 'b3100000-0000-4000-8000-000000000001';
+    actor constant uuid := 'b3000000-0000-4000-8000-000000000001';
+    draft jsonb := public.read_report_revision(actor,c,'2026-11-30 09:00+00','2026-12-07 09:00+00',NULL);
+BEGIN
+    IF draft->>'outcome' IS DISTINCT FROM 'requires_semantic_review'
+        OR draft#>>'{deliverable,sections,0,claims,0}' IS DISTINCT FROM 'Historic generated claim' THEN
+        RAISE EXCEPTION 'Pre-migration draft is no longer readable';
+    END IF;
+    BEGIN
+        PERFORM public.correct_report_revision(actor,c,'2026-11-30 09:00+00','2026-12-07 09:00+00',
+            (draft->>'revisionId')::uuid,(jsonb_build_object('sections',draft->'sections'))::text);
+        RAISE EXCEPTION 'Pre-migration draft was editable without a trusted assignment binding';
+    EXCEPTION WHEN SQLSTATE '55000' THEN NULL;
+    END;
+    RAISE NOTICE 'PASS: DP-06 history and its canonical content survive the upgrade; unbound history remains read-only';
+END
+$test$;
+SQL
+fi
+
 if [[ "$mode" == clean ]]; then
   db_sql -c "NOTIFY pgrst, 'reload schema';"
   # Status contains throwaway keys. Keep it private and out of logs/artifacts.
@@ -288,6 +346,8 @@ const relationship = /(foreignKeyName:\s*"report_config_current_agency_id_client
 const resolver = /"?resolve_report_generation_context"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*Json\s*[;,]?\s*\}[;,]?/;
 const provenance = /"?persist_report_revision"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*string\s*[;,]?\s*\}[;,]?/;
 const reviewLookup = /"?read_report_review_target"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*Json\s*[;,]?\s*\}[;,]?/;
+const editing = ["read_report_revision", "correct_report_revision"].map(name =>
+  new RegExp(`"?${name}"?\\s*:\\s*\\{\\s*Args:\\s*\\{([^}]*)\\}\\s*[;,]?\\s*Returns:\\s*Json\\s*[;,]?\\s*\\}[;,]?`));
 for (const source of [after, tracked]) {
   const match = resolver.exec(source);
   const argumentsText = match?.[1].replace(/[\s;"']/g, "").split(",").filter(Boolean).join(",");
@@ -303,13 +363,14 @@ const rpcArgs = (source, signature) => {
   return [...args.matchAll(/["']?(p_\w+)["']?\s*:\s*(\w+)(?:\s*\|\s*null)?/g)]
     .map(match => `${match[1]}:${match[2]}`).sort().join(",");
 };
-for (const signature of [provenance, reviewLookup]) {
+for (const signature of [provenance, reviewLookup, ...editing]) {
   const actual = rpcArgs(after, signature);
   const expected = rpcArgs(tracked, signature);
   if (actual !== expected) throw new Error(`Generated RPC signature differs: generated ${actual}; tracked ${expected}`);
 }
 if (before.match(relationship)?.[2] !== "false" || tracked.match(relationship)?.[2] !== "true" ||
-    after.replace(resolver, "").replace(provenance, "").replace(reviewLookup, "").replace(/\s/g,"") !== before.replace(relationship, "$1true").replace(/\s/g,"")) {
+    [resolver, provenance, reviewLookup, ...editing].reduce((source, signature) => source.replace(signature, ""), after)
+      .replace(/\s/g,"") !== before.replace(relationship, "$1true").replace(/\s/g,"")) {
   throw new Error("Unexpected generated public type change");
 }
 console.log("PASS: regenerated types match the tracked relationship and service RPCs with no other public change");
@@ -318,7 +379,8 @@ JS
   node - "$stack/types.ts" <<'JS'
 const source = require("node:fs").readFileSync(process.argv[2], "utf8");
 for (const name of ["report_templates", "report_template_versions", "report_config_versions",
-                    "report_config_current", "save_report_template", "save_report_configuration", "persist_report_revision", "read_report_review_target"]) {
+                    "report_config_current", "save_report_template", "save_report_configuration", "persist_report_revision",
+                    "read_report_review_target", "read_report_revision", "correct_report_revision"]) {
   const match = new RegExp('(?:^|[\\s{;,])["\']?'+name+'["\']?\\s*:\\s*\\{').exec(source);
   if (!match) throw new Error("Missing declaration for " + name);
   const start = match.index + match[0].length - 1;
@@ -387,8 +449,16 @@ SQL
   if ! wait "$edge_assignment_pid"; then cat "$stack/assignment-phase.log"; exit 1; fi
   cat "$stack/assignment-phase.log"
   db_sql -v fixture_proof="$(cat "$stack/generation-proof.json")" < "$repo/supabase/tests/report_generation_persistence_test.sql"
+  echo 'PASS: isolated generation changes only its expected provenance and synthetic settings'
+  source "$repo/supabase/tests/report_revision_contention.sh"
+  review_test="$repo/supabase/tests/report_revision_edge_integration.ts"
+  deno check --no-lock --node-modules-dir=none "$review_test"
+  timeout 60s deno run "${edge_options[@]}" --allow-read="$stack/status.json,$edge_auth,$stack/generation-proof.json" \
+    --allow-write="$stack/revision-proof.json" --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY \
+    "$review_test" "$stack/status.json" "$edge_auth" "$stack/generation-proof.json" "$stack/revision-proof.json"
+  db_sql -v revision_proof="$(cat "$stack/revision-proof.json")" < "$repo/supabase/tests/report_revision_correction_test.sql"
   snapshot_tables "${legacy_tables[@]}" > "$stack/legacy-after"
   cmp "$stack/legacy-before" "$stack/legacy-after"
-  echo 'PASS: isolated generation changes only its expected provenance and synthetic settings; legacy reports, tasks, portal, metrics, clients, audit and delivery remain unchanged'
+  echo 'PASS: generation and corrections leave legacy reports, tasks, portal, metrics, clients, audit and delivery unchanged'
 fi
 check_scheduler
