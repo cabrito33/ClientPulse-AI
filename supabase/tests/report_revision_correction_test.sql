@@ -51,7 +51,7 @@ BEGIN
             RAISE EXCEPTION 'Current pointer differs from the committed correction';
         END IF;
         IF (SELECT count(*) FROM report_provenance_private.claim_evidence WHERE revision_id=written.id)
-            <> CASE WHEN edge='empty' THEN 0 ELSE 1 END THEN
+            <> (CASE WHEN edge='empty' THEN 0 ELSE 1 END) THEN
             RAISE EXCEPTION 'Incorrect correction reference cardinality';
         END IF;
     END LOOP;
