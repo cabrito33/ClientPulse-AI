@@ -99,6 +99,8 @@ export function createRevisionReviewHandler() {
           if (result.code === "reviewer_session_required") return reply({ code: result.code }, 401);
           return reply({ code: result.code }, result.code === "confirmation_incomplete" ? 422 : 409);
         }
+        if (!isReportUuid(result.approvalId) || result.revisionId !== body.expectedRevisionId.toLowerCase() ||
+            typeof result.approvedAt !== "string") return reply({ code: "approval_unconfirmed" }, 503);
         return reply(result, 200);
       }
       const { data, error } = await db.rpc(save ? "read_report_revision" : "read_report_approval", { ...scope,

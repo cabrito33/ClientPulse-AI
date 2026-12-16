@@ -65,6 +65,7 @@ for ordering in approve-approve approve-edit edit-approve approve-address addres
     idempotent_start="$approval_start"
     idempotent_end="$approval_end"
     idempotent_approval="$approve"
+    idempotent_binding="$approval_binding"
     original_address=$(report_review "#>>'{approval,recipientIntent,destination}'")
   else
     test -z "$effective"
@@ -82,6 +83,8 @@ db_sql -Atc "$idempotent_approval" | grep -q 'recipient_changed'
 restored_binding=$(report_review "#>>'{approval,recipientIntent,binding}'")
 db_sql -c "UPDATE public.clients SET email=email WHERE id='$approval_client';"
 test "$(report_review "#>>'{approval,recipientIntent,binding}'")" = "$restored_binding"
+db_sql -Atc "${idempotent_approval//$idempotent_binding/$restored_binding}" | grep -q 'approvalId'
+test -n "$(report_review "#>>'{approval,effectiveApproval,approvalId}'")"
 for invalid in "" "name@example.test,other@example.test"; do
   db_sql -c "UPDATE public.clients SET email='$invalid' WHERE id='$approval_client';"
   test "$(report_review "#>>'{approval,blockingReasons,0}'")" = "invalid_recipient"
