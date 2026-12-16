@@ -117,7 +117,14 @@ export function readRevision(value: unknown, scope: Scope): Revision | null {
 
   const revision = value as unknown as Revision;
   const ids = revision.sections?.flatMap((s, i) => s.claims.map((_, j) => `${i + 1}.${j + 1}`)) ?? [];
-  if (!jsonEqual(ids, revision.approval.requiredConfirmations.claimIds) ||
+  const recipientSections = revision.sections?.map(s => ({ type: s.type, claims: s.claims.map(claim => claim.text) })) ?? null;
+  const actualSections = revision.deliverable?.sections.map(s => ({ type: s.type, claims: s.claims })) ?? null;
+  if (!jsonEqual(ids, revision.approval.requiredConfirmations.claimIds) || !jsonEqual(recipientSections, actualSections) ||
+      (revision.deliverable && (!jsonEqual(revision.presentation.sections, revision.deliverable.sections.map(s => s.type)) ||
+        !["language", "tone", "detail"].every(key => {
+          const field = key as keyof Presentation;
+          return revision.presentation[field] === revision.deliverable?.[field];
+        }))) ||
       (revision.approval.eligible && (!revision.deliverable || !revision.approval.recipientIntent || !revision.renderDigest ||
         !ids.length || revision.revisionId !== revision.currentRevisionId || revision.approval.blockingReasons.length)) ||
       (revision.approval.effectiveApproval && (!revision.approval.eligible ||

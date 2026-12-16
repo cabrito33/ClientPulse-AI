@@ -94,6 +94,9 @@ export function ReviewWorkspace({ scope }: { scope: Scope }) {
     if (!controller) return;
     const previous = view?.revision;
     const fresh = await read(controller, scope.revisionId);
+    if (fresh && previous?.approval.effectiveApproval && !fresh.approval.effectiveApproval) {
+      setNotice("A aprovação anterior deixou de estar efetiva.");
+    }
     if (fresh && previous && fresh.revisionId !== previous.revisionId && draft) {
       setCompare(draft);
       setDraft(null);

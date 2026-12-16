@@ -12,6 +12,7 @@ const target = (clientId = north, revision?: string) => `/dashboard/clients/${cl
 const approve = (page: Page) => page.getByRole("button", { name: "Aprovar esta revisão" });
 const claimChecks = (page: Page) => page.getByRole("checkbox", { name: /Revisei o suporte factual/ });
 const confirmation = (page: Page, name: string) => page.getByRole("checkbox", { name, exact: true });
+const alert = (page: Page) => page.locator("main").getByRole("alert");
 
 async function login(page: Page) {
   await page.goto("/login");
@@ -22,6 +23,7 @@ async function login(page: Page) {
 }
 
 async function confirm(page: Page) {
+  await expect(claimChecks(page).first()).toBeVisible();
   for (const check of await claimChecks(page).all()) await check.check();
   await confirmation(page, "Confirmo o conteúdo apresentado").check();
   await confirmation(page, "Confirmo o destinatário de e-mail").check();
@@ -92,21 +94,21 @@ test("keeps historical and foreign scope private and handles diagnostic and malf
   await expect(approve(page)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Editar afirmações" })).toHaveCount(0);
   await page.goto(target(north, revisionB));
-  await expect(page.getByRole("alert")).toContainText("não tens acesso");
+  await expect(alert(page)).toContainText("não tens acesso");
   await expect(page.getByText("Validar a entrega do Estúdio Sul")).toHaveCount(0);
   await page.goto(target(foreign));
-  await expect(page.getByRole("alert")).toContainText("não tens acesso");
+  await expect(alert(page)).toContainText("não tens acesso");
   await page.goto(target(south));
   await expect(page.getByText("A entrega do Estúdio Sul foi validada.").first()).toBeVisible();
   await expect(page.getByText("A navegação do catálogo foi revista.")).toHaveCount(0);
   await request.post(`${fixture}/__test/review-next`, { data: { operation: "readRevision", malformed: true } });
   await page.getByRole("button", { name: "Atualizar estado" }).click();
-  await expect(page.getByRole("alert")).toContainText("Não foi possível carregar");
+  await expect(alert(page)).toContainText("Não foi possível carregar");
   await expect(approve(page)).toBeDisabled();
   await expect(page.getByText("CONFIDENTIAL_EXCLUDED_SENTINEL")).toHaveCount(0);
   await request.post(`${fixture}/__test/review-next`, { data: { operation: "readRevision", code: "unauthenticated", status: 401 } });
   await page.getByRole("button", { name: "Atualizar estado" }).click();
-  await expect(page.getByRole("alert")).toContainText("A sessão terminou");
+  await expect(alert(page)).toContainText("A sessão terminou");
   await expect(page.getByText("A entrega do Estúdio Sul foi validada.")).toHaveCount(0);
   await expect(page.getByText("gestor@estudio.example.test")).toHaveCount(0);
   await request.post(`${fixture}/__test/reset`, { data: { preview: true, reviewDiagnostic: true } });
@@ -163,7 +165,7 @@ test("clears confirmations on a changed recipient and handles a lost save withou
   await confirm(page);
   await request.post(`${fixture}/__test/review-update`, { data: { clientId: north, destination: "novo@atelier.example.test" } });
   await approve(page).click();
-  await expect(page.getByRole("alert")).toContainText("O destinatário mudou");
+  await expect(alert(page)).toContainText("O destinatário mudou");
   await expect(page.getByText("novo@atelier.example.test")).toBeVisible();
   await expect(confirmation(page, "Confirmo o destinatário de e-mail")).not.toBeChecked();
   await expect(claimChecks(page).first()).not.toBeChecked();
@@ -178,7 +180,7 @@ test("clears confirmations on a changed recipient and handles a lost save withou
     .filter((call: { operation: string }) => call.operation === "saveRevision").length).toBe(1);
   await request.post(`${fixture}/__test/review-release`, { data: {} });
   await expect(page.getByRole("status")).toContainText("A gravação ficou por confirmar");
-  await expect(page.getByRole("alert")).toContainText("A revisão corrente mudou");
+  await expect(alert(page)).toContainText("A revisão corrente mudou");
   await expect(page.getByText("Comparar texto por guardar")).toBeVisible();
   await expect(approve(page)).toBeDisabled();
   expect((await (await request.get(`${fixture}/__test/state`)).json()).reviewRequests

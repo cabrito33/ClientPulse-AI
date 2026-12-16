@@ -46,7 +46,7 @@ export async function POST(request: Request) {
     if (!session) return failure("unauthenticated", 401);
     const { data: { user }, error: authError } = await supabase.auth.getUser(session.access_token);
     if (authError?.status && authError.status >= 500) return failure("revision_unavailable", 503);
-    if (!user || user.is_anonymous || session.user.id !== user.id) return failure("unauthenticated", 401);
+    if (!user || user.is_anonymous) return failure("unauthenticated", 401);
     const { data: client, error } = await supabase.schema("public").from("clients").select("name")
       .eq("id", input.clientId).maybeSingle();
     if (error) return failure("revision_unavailable", 503);

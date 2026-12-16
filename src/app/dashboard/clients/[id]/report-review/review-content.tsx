@@ -34,6 +34,8 @@ export function RevisionSummary({ view: { clientName, revision } }: { view: { cl
     </div>
     {generation.fallbackReason && <p className="rounded-lg bg-gold-soft p-3 text-sm text-ink">Alternativa determinística · {diagnosticNames[generation.fallbackReason] ?? "Geração sem candidato válido"}</p>}
     {generation.diagnostics.length > 0 && <p className="text-sm text-muted">{generation.diagnostics.map(item => diagnosticNames[item]).join(" · ")}</p>}
+    {revision.reviewable && revision.outcome !== "no_content" &&
+      <p className="text-sm text-muted">Estrutura validada. A confirmação factual é manual.</p>}
     <details className="border-t border-line text-sm text-ink">
       <summary className="cursor-pointer py-3 font-medium">Revisão e proveniência</summary>
       <dl className="grid gap-3 pb-2 sm:grid-cols-2">
@@ -59,7 +61,7 @@ export function ClaimReview({ revision, draft, setDraft, reviewed, toggle, edit,
 }) {
   const sections = draft ?? revision.sections;
   const evidence = new Map(revision.evidence.map(item => [item.evidenceId, item]));
-  const canCheck = revision.approval.eligible && !revision.approval.effectiveApproval && !locked;
+  const canCheck = revision.approval.eligible && !revision.approval.effectiveApproval;
   const invalid = draft?.some(s => s.claims.some(c => !c.text.trim() || !c.evidenceIds.length ||
     c.evidenceIds.some(id => !evidence.has(id))));
   const change = (section: number, claims: Sections[number]["claims"]) => {
@@ -105,9 +107,9 @@ export function ClaimReview({ revision, draft, setDraft, reviewed, toggle, edit,
             </> : <>
               <p className={`text-base leading-relaxed text-ink ${wrap}`}>{claim.text}</p>
               <details className="min-w-0 rounded-lg bg-sand px-3">
-                <summary className="flex min-h-11 cursor-pointer items-center text-sm font-medium">Evidências da afirmação {id} ({claim.evidenceIds.length})</summary>
+                <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Evidências da afirmação {id} ({claim.evidenceIds.length})</summary>
                 <ul className="space-y-2 pb-3 text-sm">{claim.evidenceIds.map(ref => <li key={ref} className={wrap}>
-                  {evidence.get(ref)?.title ?? "Referência indisponível"}
+                  <span className="block font-medium">{evidence.get(ref)?.title ?? "Referência indisponível"}</span>
                   {evidence.get(ref) && <span className="block text-muted">{ref} · {previewStatuses[evidence.get(ref)!.status]}</span>}
                 </li>)}</ul>
               </details>

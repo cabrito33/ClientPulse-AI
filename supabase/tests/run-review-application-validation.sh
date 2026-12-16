@@ -5,7 +5,9 @@ stack=$2
 auth=$3
 runtime="$repo/supabase/tests/fixtures/isolated-review-runtime.ts"
 deno check --no-lock --node-modules-dir=none "$runtime"
-deno run --cached-only --no-lock --node-modules-dir=none --allow-net=127.0.0.1:54321,127.0.0.1:54328 +  --allow-read="$stack/status.json" --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY +  "$runtime" "$stack/status.json" >"$stack/reviewer-runtime.log" 2>&1 &
+runtime_options=(--cached-only --no-lock --node-modules-dir=none --allow-net=127.0.0.1:54321,127.0.0.1:54328
+  --allow-read="$stack/status.json" --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY)
+deno run "${runtime_options[@]}" "$runtime" "$stack/status.json" >"$stack/reviewer-runtime.log" 2>&1 &
 runtime_pid=$!
 trap 'kill "$runtime_pid" 2>/dev/null || true' EXIT
 cd "$repo"
