@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { buttonClass, ButtonLink } from "@/components/ui/button";
 import { approvalResult, correctionResult, readRevision, reviewCode, reviewMessages,
   type Revision, type ReviewCode, type ReviewRequest, type Scope, type Sections } from "@/lib/report-review-contract";
-import { ClaimReview, RecipientReview, RevisionSummary } from "./review-content";
+import { ClaimReview, RecipientReview, RevisionSummary, type ClaimDecisions } from "./review-content";
 
 type View = { clientName: string; revision: Revision };
 const send = async (input: ReviewRequest, signal: AbortSignal) => {
@@ -25,13 +25,13 @@ export function ReviewWorkspace({ scope }: { scope: Scope }) {
   const [stale, setStale] = useState(false);
   const [draft, setDraft] = useState<Sections | null>(null);
   const [compare, setCompare] = useState<Sections | null>(null);
-  const [reviewed, setReviewed] = useState<string[]>([]);
+  const [decisions, setDecisions] = useState<ClaimDecisions>({});
   const [content, setContent] = useState(false);
   const [recipient, setRecipient] = useState(false);
   const active = useRef<AbortController | null>(null);
 
   const clearChecks = useCallback(() => {
-    setReviewed([]);
+    setDecisions({});
     setContent(false);
     setRecipient(false);
   }, []);
@@ -109,7 +109,7 @@ export function ReviewWorkspace({ scope }: { scope: Scope }) {
   const current = revision?.revisionId === revision?.currentRevisionId;
   const required = revision?.approval.requiredConfirmations.claimIds ?? [];
   const ready = !!revision && current && !stale && !draft && !busy && revision.approval.eligible &&
-    !revision.approval.effectiveApproval && content && recipient && required.every(id => reviewed.includes(id));
+    !revision.approval.effectiveApproval && content && recipient && required.every(id => decisions[id] === "supported");
 
   async function mutate(operation: "saveRevision" | "approveRevision") {
     if (!revision || !current || stale || (operation === "saveRevision" ? !draft : !ready)) return;
@@ -191,8 +191,8 @@ export function ReviewWorkspace({ scope }: { scope: Scope }) {
         {revision.predecessorId && !draft && !busy && <ButtonLink href={revisionHref(revision.predecessorId)} variant="ghost" prefetch={false}>Ver revisão anterior</ButtonLink>}
       </div>
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-        <ClaimReview revision={revision} draft={draft} setDraft={setDraft} reviewed={reviewed}
-          toggle={id => setReviewed(previous => previous.includes(id) ? previous.filter(v => v !== id) : [...previous, id])}
+        <ClaimReview revision={revision} draft={draft} setDraft={setDraft} decisions={decisions}
+          decide={(id, value) => setDecisions(previous => ({ ...previous, [id]: value }))}
           edit={() => { if (revision.sections) { clearChecks(); setDraft(revision.sections); } }}
           save={() => void mutate("saveRevision")} locked={!!busy || stale} editable={editAllowed} />
         <RecipientReview revision={revision} content={content} setContent={setContent} recipient={recipient} setRecipient={setRecipient}

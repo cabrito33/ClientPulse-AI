@@ -121,6 +121,9 @@ test("keeps historical and foreign scope private and handles diagnostic and malf
 test("saves immutable corrections, rejects off-snapshot evidence, and blocks an empty report", async ({ page }) => {
   await page.goto(target());
   await confirm(page);
+  await page.getByRole("button", { name: "Assinalar afirmação 1.1 sem suporte" }).click();
+  await expect(page.getByText("Sem suporte confirmado. Corrige ou remove a afirmação.")).toBeVisible();
+  await expect(approve(page)).toBeDisabled();
   const loaded = await (await page.request.post("/api/report-review", { data: {
     operation: "readRevision", clientId: north, ...reviewWindow,
   } })).json();
@@ -185,6 +188,11 @@ test("clears confirmations on a changed recipient and handles a lost save withou
   await expect(approve(page)).toBeDisabled();
   expect((await (await request.get(`${fixture}/__test/state`)).json()).reviewRequests
     .filter((call: { operation: string }) => call.operation === "saveRevision")).toHaveLength(1);
+  await request.post(`${fixture}/__test/review-update`, { data: { clientId: north, contextChanged: true } });
+  await page.getByRole("button", { name: "Atualizar estado" }).click();
+  await expect(page.getByText("A configuração ou a atribuição mudou. A revisão está disponível só para leitura.")).toBeVisible();
+  await expect(approve(page)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Editar afirmações" })).toHaveCount(0);
 });
 
 test("discards a delayed private response when navigating to another client", async ({ page, request }) => {

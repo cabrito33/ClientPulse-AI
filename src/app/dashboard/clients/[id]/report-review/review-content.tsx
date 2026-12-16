@@ -22,6 +22,7 @@ const diagnosticNames: Record<string, string> = {
 export function RevisionSummary({ view: { clientName, revision } }: { view: { clientName: string; revision: Revision } }) {
   const { generation, correction } = revision;
   const historical = revision.revisionId !== revision.currentRevisionId;
+  const diagnostics = generation.diagnostics.filter(item => item !== generation.fallbackReason);
   const state = !revision.reviewable ? "Apenas diagnóstico" : historical ? "Histórica · só leitura" :
     revision.approval.effectiveApproval ? "Aprovação efetiva" : revision.outcome === "no_content" ? "Relatório vazio" : "Em revisão";
   return <section aria-label="Identificação da revisão" className={`${panel} space-y-3`}>
@@ -29,11 +30,12 @@ export function RevisionSummary({ view: { clientName, revision } }: { view: { cl
       <div className="min-w-0">
         <h2 className={`font-display text-2xl text-ink ${wrap}`}>{clientName}</h2>
         <p className="mt-1 text-sm text-muted">{displayTime(revision.windowStart)} a {displayTime(revision.windowEnd)}</p>
+        <p className="mt-1 text-sm text-muted">Revisão {revision.revisionId.slice(0, 8)}</p>
       </div>
       <p className={`rounded-full px-3 py-1 text-sm font-medium ${revision.approval.effectiveApproval ? "bg-teal-soft text-teal" : "bg-gold-soft text-ink"}`}>{state}</p>
     </div>
     {generation.fallbackReason && <p className="rounded-lg bg-gold-soft p-3 text-sm text-ink">Alternativa determinística · {diagnosticNames[generation.fallbackReason] ?? "Geração sem candidato válido"}</p>}
-    {generation.diagnostics.length > 0 && <p className="text-sm text-muted">{generation.diagnostics.map(item => diagnosticNames[item]).join(" · ")}</p>}
+    {diagnostics.length > 0 && <p className="text-sm text-muted">{diagnostics.map(item => diagnosticNames[item]).join(" · ")}</p>}
     {revision.reviewable && revision.outcome !== "no_content" &&
       <p className="text-sm text-muted">Estrutura validada. A confirmação factual é manual.</p>}
     <details className="border-t border-line text-sm text-ink">
@@ -55,9 +57,11 @@ export function RevisionSummary({ view: { clientName, revision } }: { view: { cl
   </section>;
 }
 
-export function ClaimReview({ revision, draft, setDraft, reviewed, toggle, edit, save, locked, editable }: {
-  revision: Revision; draft: Sections | null; setDraft: (value: Sections | null) => void; reviewed: string[];
-  toggle: (id: string) => void; edit: () => void; save: () => void; locked: boolean; editable: boolean;
+export type ClaimDecisions = Record<string, "supported" | "unsupported" | undefined>;
+
+export function ClaimReview({ revision, draft, setDraft, decisions, decide, edit, save, locked, editable }: {
+  revision: Revision; draft: Sections | null; setDraft: (value: Sections | null) => void; decisions: ClaimDecisions;
+  decide: (id: string, value: ClaimDecisions[string]) => void; edit: () => void; save: () => void; locked: boolean; editable: boolean;
 }) {
   const sections = draft ?? revision.sections;
   const evidence = new Map(revision.evidence.map(item => [item.evidenceId, item]));
@@ -113,9 +117,17 @@ export function ClaimReview({ revision, draft, setDraft, reviewed, toggle, edit,
                   {evidence.get(ref) && <span className="block text-muted">{ref} · {previewStatuses[evidence.get(ref)!.status]}</span>}
                 </li>)}</ul>
               </details>
-              {canCheck && <ReviewCheck label={`Revisei o suporte factual da afirmação ${id}`} checked={reviewed.includes(id)} change={() => toggle(id)} />}
+              {canCheck && <div className="flex flex-wrap items-center justify-between gap-x-2">
+                <ReviewCheck label={`Revisei o suporte factual da afirmação ${id}`} checked={decisions[id] === "supported"}
+                  change={checked => decide(id, checked ? "supported" : undefined)} />
+                <button type="button" className={buttonClass("ghost", "md")}
+                  aria-label={`Assinalar afirmação ${id} sem suporte`}
+                  aria-pressed={decisions[id] === "unsupported"}
+                  onClick={() => decide(id, decisions[id] === "unsupported" ? undefined : "unsupported")}>Sem suporte</button>
+              </div>}
               <p className="text-sm text-muted">{revision.approval.effectiveApproval ? "Coberta pela aprovação efetiva" :
-                reviewed.includes(id) ? "Suporte factual revisto" : "Suporte factual por confirmar"}</p>
+                decisions[id] === "supported" ? "Suporte factual revisto" :
+                  decisions[id] === "unsupported" ? "Sem suporte confirmado. Corrige ou remove a afirmação." : "Suporte factual por confirmar"}</p>
             </>}
           </div>;
         })}
