@@ -72,7 +72,8 @@ export function createRevisionReviewHandler() {
         return reply({ code: "invalid_request" }, 400);
       }
       if (approve && !validConfirmation(body.confirmation)) return reply({ code: "confirmation_incomplete" }, 422);
-      const { data: client, error: authorizationError } = await createUserClient(req).from("clients").select("id")
+      const userClient = createUserClient(req);
+      const { data: client, error: authorizationError } = await userClient.from("clients").select("id")
         .eq("id", body.clientId.toLowerCase()).maybeSingle();
       if (authorizationError) return reply({ code: "revision_unavailable" }, 503);
       if (!client) return reply({ code: "not_found" }, 404);
@@ -81,13 +82,21 @@ export function createRevisionReviewHandler() {
         p_window_start: body.windowStart, p_window_end: body.windowEnd };
       const db = createAdminClient();
       if (approve) {
+        const token = req.headers.get("Authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+        if (!token || actor.is_anonymous) return reply({ code: "reviewer_session_required" }, 401);
+        const { data: verified } = await userClient.auth.getClaims(token);
+        if (verified?.claims.sub !== actor.id || !isReportUuid(verified.claims.session_id)) {
+          return reply({ code: "reviewer_session_required" }, 401);
+        }
         const { data: result, error: failure } = await db.rpc("approve_report_revision", {
-          ...scope, p_expected_revision_id: body.expectedRevisionId.toLowerCase(), p_render_digest: body.renderDigest,
+          ...scope, p_session_id: verified.claims.session_id, p_expected_revision_id: body.expectedRevisionId.toLowerCase(),
+          p_render_digest: body.renderDigest,
           p_recipient_binding: body.recipientBinding, p_confirmation: body.confirmation,
         });
         if (failure?.code === "42501") return reply({ code: "not_found" }, 404);
         if (failure || !result) return reply({ code: "approval_unconfirmed" }, 503);
         if (result.code) {
+          if (result.code === "reviewer_session_required") return reply({ code: result.code }, 401);
           return reply({ code: result.code }, result.code === "confirmation_incomplete" ? 422 : 409);
         }
         return reply(result, 200);

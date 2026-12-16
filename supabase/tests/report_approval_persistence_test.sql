@@ -9,7 +9,7 @@ DECLARE
     projection jsonb;
 BEGIN
     FOREACH signature IN ARRAY ARRAY['public.read_report_approval(uuid,uuid,timestamptz,timestamptz,uuid)',
-            'public.approve_report_revision(uuid,uuid,timestamptz,timestamptz,uuid,text,text,jsonb)'] LOOP
+            'public.approve_report_revision(uuid,uuid,uuid,timestamptz,timestamptz,uuid,text,text,jsonb)'] LOOP
         IF has_function_privilege('authenticated',signature,'EXECUTE') OR has_function_privilege('anon',signature,'EXECUTE')
             OR NOT has_function_privilege('service_role',signature,'EXECUTE') OR NOT EXISTS (
                 SELECT FROM pg_proc WHERE oid=signature::regprocedure AND prosecdef AND proowner='postgres'::regrole

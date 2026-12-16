@@ -313,9 +313,11 @@ DO $test$
 DECLARE
     c constant uuid := 'b3100000-0000-4000-8000-000000000001';
     actor constant uuid := 'b3000000-0000-4000-8000-000000000001';
+    session_id constant uuid := 'b3200000-0000-4000-8000-000000000001';
     draft jsonb := public.read_report_revision(actor,c,'2026-11-30 09:00+00','2026-12-07 09:00+00',NULL);
     review jsonb := public.read_report_approval(actor,c,'2026-11-30 09:00+00','2026-12-07 09:00+00',NULL);
 BEGIN
+    INSERT INTO auth.sessions(id,user_id,created_at,updated_at) VALUES (session_id,actor,now(),now());
     IF draft->>'outcome' IS DISTINCT FROM 'requires_semantic_review'
         OR draft#>>'{deliverable,sections,0,claims,0}' IS DISTINCT FROM 'Historic generated claim' THEN
         RAISE EXCEPTION 'Pre-migration draft is no longer readable';
@@ -327,7 +329,7 @@ BEGIN
     EXCEPTION WHEN SQLSTATE '55000' THEN NULL;
     END;
     IF review#>>'{approval,blockingReasons,0}' IS DISTINCT FROM 'historical_context_changed'
-        OR public.approve_report_revision(actor,c,'2026-11-30 09:00+00','2026-12-07 09:00+00',
+        OR public.approve_report_revision(actor,session_id,c,'2026-11-30 09:00+00','2026-12-07 09:00+00',
             (draft->>'revisionId')::uuid,draft->>'renderDigest',review#>>'{approval,recipientIntent,binding}','{}')
             ->>'code' IS DISTINCT FROM 'historical_context_changed'
         OR EXISTS (SELECT FROM report_provenance_private.approvals)

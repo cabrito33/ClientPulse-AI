@@ -754,6 +754,7 @@ export interface Database {
           p_expected_revision_id: string;
           p_recipient_binding: string;
           p_render_digest: string;
+          p_session_id: string;
           p_window_end: string;
           p_window_start: string;
         };

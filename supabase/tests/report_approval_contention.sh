@@ -1,6 +1,9 @@
 # Use the existing synthetic owner and client; each ordering gets its own fresh canonical window.
 approval_actor=a3000000-0000-4000-8000-000000000001
+approval_session=a3200000-0000-4000-8000-000000000001
 approval_client="$provenance_client"
+db_sql -c "INSERT INTO auth.sessions(id,user_id,created_at,updated_at)
+  VALUES ('$approval_session','$approval_actor',now(),now());"
 report_review() {
   db_sql -Atc "SELECT public.read_report_approval('$approval_actor','$approval_client',
     '$approval_start','$approval_end',NULL) $1"
@@ -24,7 +27,7 @@ for ordering in approve-approve approve-edit edit-approve approve-address addres
   approval_render=$(report_review "->>'renderDigest'")
   approval_binding=$(report_review "#>>'{approval,recipientIntent,binding}'")
   test -n "$approval_binding"
-  approve="SET ROLE service_role; SELECT public.approve_report_revision('$approval_actor','$approval_client',
+  approve="SET ROLE service_role; SELECT public.approve_report_revision('$approval_actor','$approval_session','$approval_client',
     '$approval_start','$approval_end','$approval_revision','$approval_render','$approval_binding',
     '{\"version\":\"review-v1\",\"claimIds\":[\"1.1\"],\"claimsReviewed\":true,\"deliverableConfirmed\":true,\"recipientConfirmed\":true}');"
   edit="SET ROLE service_role; SELECT public.correct_report_revision('$approval_actor','$approval_client',

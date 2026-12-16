@@ -7,6 +7,7 @@ type ReviewBinding = {
   renderDigest: string | null;
   approval: { requiredConfirmations: { claimIds: string[] }; recipientIntent: { binding: string } | null };
 };
+type SavedApproval = { approvalId: string; revisionId: string; approvedAt: string };
 const [statusFile, authFile, generationFile, proofFile] = Deno.args;
 const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = JSON.parse(await Deno.readTextFile(statusFile));
 strictEqual(API_URL, "http://127.0.0.1:54321");
@@ -68,23 +69,30 @@ for (const missing of [{ claimsReviewed: false }, { claimIds: [] }, { claimIds: 
 const actorResponse = await fetch(API_URL + "/auth/v1/user", { headers: ownerHeader });
 strictEqual(actorResponse.status, 200);
 const actor = (await actorResponse.json()).id;
+const approvalParams = { p_expected_revision_id: initial.revisionId, p_render_digest: initial.renderDigest,
+  p_recipient_binding: request.recipientBinding, p_confirmation: request.confirmation, p_session_id: crypto.randomUUID() };
+const rpcScope = { p_actor_id: actor, p_client_id: fallen.id,
+  p_window_start: initial.windowStart, p_window_end: initial.windowEnd };
+const background = await fetch(API_URL + "/rest/v1/rpc/approve_report_revision", { method: "POST",
+  headers: { ...serviceHeader, "Content-Type": "application/json" }, body: JSON.stringify({ ...approvalParams, ...rpcScope }),
+});
+strictEqual(background.status, 200);
+deepStrictEqual(await background.json(), { code: "reviewer_session_required" });
 for (const headers of [ownerHeader, foreignHeader, anon]) {
   for (const [name, params] of [
     ["read_report_approval", { p_revision_id: initial.revisionId }],
-    ["approve_report_revision", { p_expected_revision_id: initial.revisionId, p_render_digest: initial.renderDigest,
-      p_recipient_binding: request.recipientBinding, p_confirmation: request.confirmation }],
+    ["approve_report_revision", approvalParams],
   ] as const) {
-    const denied = await fetch(API_URL + "/rest/v1/rpc/" + name, { method: "POST",
+    const denied: Response = await fetch(API_URL + "/rest/v1/rpc/" + name, { method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify({ ...params, p_actor_id: actor, p_client_id: fallen.id,
-        p_window_start: initial.windowStart, p_window_end: initial.windowEnd }),
+      body: JSON.stringify({ ...params, ...rpcScope }),
     });
     strictEqual(denied.ok, false);
   }
 }
 for (const headers of [ownerHeader, serviceHeader]) {
   for (const method of ["GET", "POST"]) {
-    const direct = await fetch(API_URL + "/rest/v1/approvals", { method,
+    const direct: Response = await fetch(API_URL + "/rest/v1/approvals", { method,
       headers: { ...headers, "Accept-Profile": "report_provenance_private", "Content-Profile": "report_provenance_private",
         "Content-Type": "application/json" }, body: method === "POST" ? "{}" : undefined,
     });
@@ -135,7 +143,7 @@ try {
   globalThis.fetch = transport;
 }
 strictEqual(writes, 1);
-const recovered = (await invoke(read(fallen))).approval.effectiveApproval;
+const recovered: SavedApproval = (await invoke(read(fallen))).approval.effectiveApproval;
 deepStrictEqual(recovered, committed);
 deepStrictEqual(await invoke(currentRequest), recovered);
 await Deno.writeTextFile(proofFile, JSON.stringify({

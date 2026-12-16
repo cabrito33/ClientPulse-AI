@@ -102,7 +102,7 @@ END;
 $$;
 
 CREATE FUNCTION public.approve_report_revision(
-    p_actor_id uuid, p_client_id uuid, p_window_start timestamptz, p_window_end timestamptz,
+    p_actor_id uuid, p_session_id uuid, p_client_id uuid, p_window_start timestamptz, p_window_end timestamptz,
     p_expected_revision_id uuid, p_render_digest text, p_recipient_binding text, p_confirmation jsonb
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
@@ -120,6 +120,10 @@ BEGIN
     SELECT * INTO win FROM report_provenance_private.windows w
         WHERE (w.agency_id,w.client_id,w.window_start,w.window_end)=(agency,p_client_id,p_window_start,p_window_end) FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Report revision unavailable.' USING ERRCODE='42501'; END IF;
+    PERFORM FROM auth.sessions s JOIN auth.users u ON u.id=s.user_id
+        WHERE (s.id,s.user_id)=(p_session_id,p_actor_id) AND NOT u.is_anonymous
+            AND (s.not_after IS NULL OR s.not_after>clock_timestamp()) FOR SHARE OF s;
+    IF NOT FOUND THEN RETURN jsonb_build_object('code','reviewer_session_required'); END IF;
     IF p_expected_revision_id IS NULL OR win.current_revision_id IS DISTINCT FROM p_expected_revision_id THEN
         RETURN jsonb_build_object('code','revision_conflict');
     END IF;
@@ -155,9 +159,9 @@ REVOKE ALL ON report_provenance_private.recipient_versions, report_provenance_pr
     FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION report_provenance_private.rotate_recipient_version(),
     public.read_report_approval(uuid,uuid,timestamptz,timestamptz,uuid),
-    public.approve_report_revision(uuid,uuid,timestamptz,timestamptz,uuid,text,text,jsonb)
+    public.approve_report_revision(uuid,uuid,uuid,timestamptz,timestamptz,uuid,text,text,jsonb)
     FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.read_report_approval(uuid,uuid,timestamptz,timestamptz,uuid),
-    public.approve_report_revision(uuid,uuid,timestamptz,timestamptz,uuid,text,text,jsonb) TO service_role;
+    public.approve_report_revision(uuid,uuid,uuid,timestamptz,timestamptz,uuid,text,text,jsonb) TO service_role;
 
 COMMIT;
