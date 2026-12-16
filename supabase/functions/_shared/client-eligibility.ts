@@ -1,5 +1,6 @@
 const supportedItemTypes = new Set(["issue", "pull_request", "draft_issue"]);
 const reportStatuses = ["done", "in_progress", "blocked", "other"] as const;
+export const eligibilityPolicyVersion = "cp2-eligibility-v1";
 type ReportStatus = typeof reportStatuses[number];
 
 type Scope = { agencyId: string; clientId: string };

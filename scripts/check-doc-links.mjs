@@ -18,7 +18,7 @@ function anchors(text) {
 }
 let checked = 0;
 const errors = [];
-for (const file of ['README.md', ...markdownFiles('docs')]) {
+for (const file of ['README.md', ...markdownFiles('docs'), ...markdownFiles('skills')]) {
   const source = fs.readFileSync(file, 'utf8').replace(/^```[^\n]*\n[\s\S]*?^```\s*$/gm, '');
   for (const [, raw] of source.matchAll(/!?\[[^\]]*\]\(([^)]+)\)/g)) {
     const link = raw.replace(/^<|>$/g, '');

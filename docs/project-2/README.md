@@ -42,3 +42,4 @@ Phases 1A, 1B and 1C were technically accepted as planning drafts. Phase 1D prop
 - [Phase 2A tenant integrity implementation and validation](tenant-integrity-implementation.md)
 - [Phase 2B.1 versioned configuration foundation](versioned-configurations.md)
 - [Phase 2C.1 client eligibility policy](client-eligibility.md)
+- [Phase 2G reporting Skill and synthetic evaluation](../../skills/clientpulse-reporting/SKILL.md)
