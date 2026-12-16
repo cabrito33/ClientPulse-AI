@@ -1,6 +1,7 @@
 // Local HTTP substitutes for Auth, PostgREST and Edge Functions. Never contacts providers.
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
+import { makeReviewFixture } from './report-review.mjs';
 export const ids = {
   user: '11111111-1111-4111-8111-111111111111', agency: '22222222-2222-4222-8222-222222222222',
   client: '33333333-3333-4333-8333-333333333333', report: '44444444-4444-4444-8444-444444444444',
@@ -12,12 +13,13 @@ export const ids = {
 const timestamp = '2026-11-17T10:00:00Z';
 const user = { id: ids.user, aud: 'authenticated', role: 'authenticated', email: 'manager@example.test',
   app_metadata: { provider: 'email', providers: ['email'] }, user_metadata: { full_name: 'Test Manager' }, created_at: timestamp };
-let tables, scenario, functionCalls, previewRequests, previewGates;
+let tables, scenario, functionCalls, previewRequests, previewGates, review;
 function reset(options = {}) {
   scenario = options;
   functionCalls = [];
   previewRequests = [];
   previewGates = new Map();
+  review = makeReviewFixture(ids, options);
   tables = {
     agencies: [{ id: ids.agency, user_id: ids.user, name: 'Test Agency', onboarding_started_at: null }],
     github_integrations: options.connected ? [{ id: 'integration', agency_id: ids.agency, github_username: 'fixture-user', is_valid: true }] : [],
@@ -67,7 +69,11 @@ const server = http.createServer(async (req, res) => {
   let text = ''; for await (const chunk of req) text += chunk;
   const body = text ? JSON.parse(text) : {};
   if (url.pathname === '/__test/reset') { reset(body); return send({ ok: true }); }
-  if (url.pathname === '/__test/state') return send({ tables, functionCalls, previewRequests });
+  if (url.pathname === '/__test/state') return send({ tables, functionCalls, previewRequests, reviewRequests: review.calls });
+  if (url.pathname === '/__test/review-next') { review.prepare(body); return send({ ok: true }); }
+  if (url.pathname === '/__test/review-release') { review.resume(); return send({ ok: true }); }
+  if (url.pathname === '/__test/review-update') { review.update(body); return send({ ok: true }); }
+  if (url.pathname === '/review') return review.respond(body, req.headers.authorization?.endsWith('.fixture-signature'), send);
   if (url.pathname === '/__test/config-race') { scenario.configRace = true; return send({ ok: true }); }
   if (url.pathname === '/__test/config-reload') {
     if (body.hold) scenario.holdConfigReload = true;

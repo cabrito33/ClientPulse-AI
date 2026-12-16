@@ -484,6 +484,9 @@ SQL
     --allow-write="$stack/approval-proof.json" --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY \
     "$approval_test" "$stack/status.json" "$edge_auth" "$stack/generation-proof.json" "$stack/approval-proof.json"
   db_sql -v approval_proof="$(cat "$stack/approval-proof.json")" < "$repo/supabase/tests/report_approval_persistence_test.sql"
+  if [[ "${VALIDATE_REVIEW_APPLICATION:-}" == 1 ]]; then
+    bash "$repo/supabase/tests/run-review-application-validation.sh" "$repo" "$stack" "$edge_auth"
+  fi
   snapshot_tables "${legacy_tables[@]}" > "$stack/legacy-after"
   cmp "$stack/legacy-before" "$stack/legacy-after"
   echo 'PASS: generation, corrections and approvals leave legacy approval, reports, tasks, portal, metrics, clients, audit and delivery unchanged'

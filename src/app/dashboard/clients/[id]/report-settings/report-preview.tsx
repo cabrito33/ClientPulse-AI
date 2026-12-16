@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { buttonClass } from "@/components/ui/button";
+import { ButtonLink, buttonClass } from "@/components/ui/button";
 import { exclusionLabels, previewMessages, previewStatuses, previewWindow, readPreview, readPreviewError,
   type PreviewCode } from "@/lib/report-preview";
 import { options, sectionNames, type Current, type Template } from "@/lib/report-settings";
@@ -60,7 +60,7 @@ export function ReportPreview({ id, name, saved, template, dirty, blocked, reloa
   const busy = view.status === "loading" || view.status === "reloading";
   const status = view.status === "loading" ? "A consultar as tarefas…" : view.status === "reloading" ? "A recarregar a configuração guardada…"
     : view.status === "ready" ? taskCount(view.result.eligibleTaskCount) : "";
-  return <section aria-labelledby="report-preview" className="min-w-0 space-y-4 rounded-2xl border border-line bg-surface p-4 sm:p-5">
+  return <><section aria-labelledby="report-preview" className="min-w-0 space-y-4 rounded-2xl border border-line bg-surface p-4 sm:p-5">
     <header className="space-y-1">
       <h2 id="report-preview" className="font-display text-xl text-ink">Pré-visualização das tarefas</h2>
       <p className="text-sm text-muted [overflow-wrap:anywhere]">{name}</p>
@@ -76,7 +76,12 @@ export function ReportPreview({ id, name, saved, template, dirty, blocked, reloa
     <p aria-live="polite" aria-atomic="true" className={busy ? "text-sm text-muted" : "sr-only"}>{status}</p>
     {view.status === "error" && <p role="alert" className="rounded-lg bg-gold-soft px-3 py-2 text-sm text-ink">{previewMessages[view.code]}</p>}
     {view.status === "ready" && saved && <PreviewDetails result={view.result} saved={saved} template={template} />}
-  </section>;
+  </section>
+  {view.status === "ready" && <ButtonLink variant="secondary" prefetch={false}
+    href={`/dashboard/clients/${id}/report-review?${new URLSearchParams({ start: view.result.window.start, end: view.result.window.end })}`}>
+    Abrir revisão deste período
+  </ButtonLink>}
+  </>;
 }
 
 function PreviewDetails({ result, saved, template }: { result: Preview; saved: Current; template?: Template }) {
