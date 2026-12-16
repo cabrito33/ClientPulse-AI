@@ -5,6 +5,7 @@ import { getIsoWeekYear, findExistingWeekReport } from "../supabase/functions/_s
 import * as githubSelector from "../supabase/functions/_shared/github-selector.ts";
 import * as eligibility from "../supabase/functions/_shared/client-eligibility.ts";
 import * as candidateProvenance from "../supabase/functions/_shared/candidate-provenance.ts";
+import * as reportSelection from "../supabase/functions/_shared/report-selection.ts";
 import { clock, windowEnd, windowStart, statusFieldId, secret, generationGitHub } from "../tests/fixtures/generation-github.mjs";
 import { syntheticCandidate } from "../tests/fixtures/structured-candidate.mjs";
 
@@ -77,6 +78,7 @@ function setup(options = {}) {
   };
   const pipeline = loadTypeScript("supabase/functions/_shared/report-generation.ts", {
     "./github-selector.ts": githubSelector, "./client-eligibility.ts": eligibility, "./candidate-provenance.ts": candidateProvenance,
+    "./report-selection.ts": reportSelection,
     "./crypto.ts": { decryptPat: async () => "fixture-pat" },
   });
   const deps = {

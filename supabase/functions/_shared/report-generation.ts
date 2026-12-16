@@ -2,8 +2,8 @@ import type { createAdminClient } from "./supabaseClient.ts";
 import { decryptPat } from "./crypto.ts";
 import { fetchSelectorSnapshot, SelectorRetrievalError } from "./github-selector.ts";
 import { selectClientItems, type ClientEligibilityInput } from "./client-eligibility.ts";
-import { buildFallback, candidatePolicyVersion, compatibleEvidence, createCandidatePrompt, readProviderOutcome, validProvider,
-  validatePersistableCandidate, type CandidateProvider } from "./candidate-provenance.ts";
+import { compatibleEvidence, generateProvenance, validProvider, type CandidateProvider } from "./candidate-provenance.ts";
+import { projectReportSelection, type ReportSelection } from "./report-selection.ts";
 import type { ColumnMappingConfig } from "./github.ts";
 
 type Admin = ReturnType<typeof createAdminClient>;
@@ -140,29 +140,7 @@ async function selectReport(
   if (selection.outcome === "invalid") throw new GenerationStop("selection_invalid");
   await confirmGenerationContext(db, client, context);
 
-  const { language, tone, detail, sections } = context.presentation;
-  const tasks = selection.items.map((item, index) => ({
-    evidenceId: "task-" + (index + 1),
-    title: item.title.replace(/(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>()\]]+/gi, "").trim() || "[title withheld]",
-    status: item.status,
-  }));
-  // The selector sorts by source identity. Keep those IDs private inside the versioned digest input.
-  const canonical = JSON.stringify([
-    "clientpulse-preview", 1, "cp2-eligibility-v1", [scope.agencyId, scope.clientId],
-    [context.boardId, context.selector.fieldId, context.selector.optionId, status.statusFieldId],
-    [context.versionId, context.templateVersionId], [window.startMs, window.endMs],
-    [language, tone, detail, sections], [snapshot.complete, selection.outcome, Object.entries(selection.exclusions).sort()],
-    selection.items.map((item, index) => [item.sourceItemId, tasks[index].title, tasks[index].status]),
-  ]);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
-  const previewFingerprint = "v1." + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-
-  return {
-    configVersionId: context.versionId, templateVersionId: context.templateVersionId,
-    outcome: selection.outcome, eligibleTaskCount: tasks.length, exclusions: selection.exclusions,
-    window: { start: new Date(window.startMs).toISOString(), end: new Date(window.endMs).toISOString() },
-    presentation: { language, tone, detail, sections }, tasks, previewFingerprint,
-  };
+  return await projectReportSelection(context, window, status.statusFieldId, snapshot.complete, selection);
 }
 
 export async function previewReportSelection(
@@ -179,9 +157,7 @@ export function confirmPreviewFingerprint(expected: string, actual: string) {
   if (expected !== actual) throw new GenerationStop("preview_stale");
 }
 
-type Selection = Awaited<ReturnType<typeof selectReport>>;
-
-async function expectedReviewTarget(db: Admin, context: ActiveContext, selection: Selection) {
+async function expectedReviewTarget(db: Admin, context: ActiveContext, selection: ReportSelection) {
   const { data, error } = await db.rpc("read_report_review_target", {
     p_agency_id: context.agencyId, p_client_id: context.clientId, p_expected_context: context,
     p_window_start: selection.window.start, p_window_end: selection.window.end,
@@ -193,30 +169,6 @@ async function expectedReviewTarget(db: Admin, context: ActiveContext, selection
     throw new GenerationStop("persistence_context_unavailable", 503);
   }
   return data.currentRevisionId;
-}
-
-async function generateProvenance(provider: CandidateProvider, selection: Selection) {
-  if (!validProvider(provider)) throw new GenerationStop("provider_configuration_invalid", 503);
-  const { id, requestedModel } = provider;
-  const prompt = await createCandidatePrompt();
-  const input = JSON.stringify({ window: selection.window, presentation: selection.presentation, tasks: selection.tasks });
-  let raw: unknown;
-  try {
-    raw = await provider.submit({ ...prompt, input, requestedModel }, AbortSignal.timeout(25_000));
-  } catch {
-    raw = { kind: "failure" };
-  }
-  const response = readProviderOutcome(raw);
-  const validation = response.kind === "response" ? validatePersistableCandidate(response.text, selection) : null;
-  const reason = !validation ? "provider_failed" : validation.outcome === "invalid" ? "invalid_candidate" : null;
-  const fallback = reason ? buildFallback(selection) : null;
-  const candidate = validation?.outcome === "requires_semantic_review" ? validation.candidate : fallback;
-  const outcome = fallback ? "fallback_requires_review" : reason === "provider_failed" ? "provider_failure" : reason ?? "requires_semantic_review";
-  const diagnostics = !validation ? ["provider_failed"] : validation.outcome === "invalid" ? [validation.code] : [];
-  return { candidate, provenance: { outcome, diagnostics, provider: id,
-    actualModel: response.kind === "response" ? response.actualModel : null,
-    promptVersion: prompt.version, validationPolicyVersion: candidatePolicyVersion, fallbackReason: fallback ? reason : null,
-  } };
 }
 
 function persistenceError(error: { code: string; message: string }) {
@@ -247,6 +199,7 @@ export async function runCandidateGeneration(
     if (!compatibleEvidence(selection.tasks)) throw new GenerationStop("evidence_not_persistable", 422);
     const expected = await expectedReviewTarget(db, active, selection);
     if (expected !== null) throw new GenerationStop("review_target_exists");
+    if (!validProvider(runtime.provider)) throw new GenerationStop("provider_configuration_invalid", 503);
     const { candidate, provenance } = await generateProvenance(runtime.provider, selection);
     const { data, error } = await db.rpc("persist_report_revision", {
       p_client_id: active.clientId, p_expected_context: active,

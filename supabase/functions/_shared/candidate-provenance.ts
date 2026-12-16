@@ -1,5 +1,6 @@
 import { candidateEvidenceId, candidateLimits, candidateSectionTypes, validateCandidate, validateStructuredCandidate,
   type Candidate, type CandidateEvidence } from "./claim-validator.ts";
+import type { ReportSelection } from "./report-selection.ts";
 
 type Evidence = { evidenceId: string; title: string; status: string };
 type Snapshot = {
@@ -109,4 +110,29 @@ export function buildFallback(snapshot: Snapshot): Candidate | null {
   if (!proposed.sections.some(section => section.claims.length > 0)) return null;
   const validated = validatePersistableCandidate(JSON.stringify(proposed), snapshot);
   return validated.outcome === "requires_semantic_review" ? validated.candidate : null;
+}
+
+// Callers preflight the trusted adapter, selection and evidence before invoking it.
+export async function generateProvenance(provider: CandidateProvider, selection: ReportSelection) {
+  const { id, requestedModel } = provider;
+  const prompt = await createCandidatePrompt();
+  const input = JSON.stringify({ window: selection.window, presentation: selection.presentation, tasks: selection.tasks });
+  let raw: unknown;
+  try {
+    raw = await provider.submit({ ...prompt, input, requestedModel }, AbortSignal.timeout(25_000));
+  } catch {
+    raw = { kind: "failure" };
+  }
+  const response = readProviderOutcome(raw);
+  const validation = response.kind === "response" ? validatePersistableCandidate(response.text, selection) : null;
+  const reason = !validation ? "provider_failed" : validation.outcome === "invalid" ? "invalid_candidate" : null;
+  const fallback = reason ? buildFallback(selection) : null;
+  const candidate = validation?.outcome === "requires_semantic_review" ? validation.candidate : fallback;
+  const providerOutcome = reason === "provider_failed" ? "provider_failure" : reason ?? "requires_semantic_review";
+  const outcome = fallback ? "fallback_requires_review" : providerOutcome;
+  const diagnostics = !validation ? ["provider_failed"] : validation.outcome === "invalid" ? [validation.code] : [];
+  return { candidate, providerOutcome, provenance: { outcome, diagnostics, provider: id,
+    actualModel: response.kind === "response" ? response.actualModel : null,
+    promptVersion: prompt.version, validationPolicyVersion: candidatePolicyVersion, fallbackReason: fallback ? reason : null,
+  } };
 }
