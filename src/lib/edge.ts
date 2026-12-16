@@ -44,6 +44,19 @@ export async function invokeReportPreview(body: unknown, signal: AbortSignal) {
   return user && !error ? postEdgeFunction(url, key, "preview-report", jwt, body, signal, "error") : null;
 }
 
+export function isolatedReviewerEndpoint() {
+  const port = process.env.CLIENTPULSE_REVIEW_PORT;
+  const supabase = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!port || !/^\d{4,5}$/.test(port) || Number(port) > 65535 ||
+      !supabase || !/^http:\/\/127\.0\.0\.1:\d{4,5}\/?$/.test(supabase)) return null;
+  return `http://127.0.0.1:${port}/review`;
+}
+
+export function invokeIsolatedReviewer(endpoint: string, token: string, body: unknown, signal: AbortSignal) {
+  return fetch(endpoint, { method: "POST", cache: "no-store", redirect: "error", signal,
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
 /**
  * Invokes a Supabase Edge Function from the server context using the current user's session.
  */
