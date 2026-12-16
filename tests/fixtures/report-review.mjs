@@ -75,12 +75,12 @@ export function makeReviewFixture(ids, scenario) {
         return send({ code: "not_found" }, 404);
       const override = next?.operation === body.operation ? next : {};
       if (override === next) next = null;
-      if (override.code) return send({ code: override.code, debug: "CONFIDENTIAL_EXCLUDED_SENTINEL" }, override.status ?? 409);
-      if (override.malformed) return send({ revisionId: "CONFIDENTIAL_EXCLUDED_SENTINEL" });
       if (override.hold) await new Promise(resolve => {
         const timer = setTimeout(() => release?.(), 10000);
         release = () => { clearTimeout(timer); release = null; resolve(); };
       });
+      if (override.code) return send({ code: override.code, debug: "CONFIDENTIAL_EXCLUDED_SENTINEL" }, override.status ?? 409);
+      if (override.malformed) return send({ revisionId: "CONFIDENTIAL_EXCLUDED_SENTINEL" });
       const revision = state.history.get(body.revisionId ?? body.expectedRevisionId ?? state.current);
       if (!revision) return send({ code: "not_found" }, 404);
       if (body.operation === "readRevision") return send(project(state, revision));

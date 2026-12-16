@@ -210,3 +210,58 @@ test("discards a delayed private response when navigating to another client", as
   await expect(page.getByText("A navegação do catálogo foi revista.")).toHaveCount(0);
   await expect(claimChecks(page).first()).not.toBeChecked();
 });
+
+for (const changeRecipient of [true, false]) {
+  test(`marks approval unconfirmed until a fresh read ${changeRecipient ? "detects a changed recipient" : "restores a valid approval"}`,
+    async ({ page, request }) => {
+      await page.goto(target());
+      await confirm(page);
+      await approve(page).click();
+      const effective = page.getByText("Aprovação efetiva", { exact: true });
+      const coverage = page.getByText("Coberta pela aprovação efetiva", { exact: true });
+      const refresh = page.getByRole("button", { name: "Atualizar estado" });
+      const edit = page.getByRole("button", { name: "Editar afirmações" });
+      const calls = async () => (await (await request.get(`${fixture}/__test/state`)).json())
+        .reviewRequests as { operation: string }[];
+      await expect(effective).toHaveCount(2);
+      await expect(coverage).toHaveCount(2);
+      if (changeRecipient) {
+        await request.post(`${fixture}/__test/review-update`, { data: { clientId: north, destination: "nova-revisao@atelier.example.test" } });
+      }
+
+      const before = (await calls()).length;
+      await request.post(`${fixture}/__test/review-next`, { data: { operation: "readRevision",
+        hold: true, code: "revision_unavailable", status: 503 } });
+      await refresh.click();
+      await expect.poll(async () => (await calls()).length).toBe(before + 1);
+      await expect(page.getByRole("status")).toContainText("A atualizar a revisão");
+      await expect(effective).toHaveCount(0, { timeout: 3000 });
+      await expect(coverage).toHaveCount(0);
+      await expect(page.getByText("Última aprovação conhecida", { exact: true })).toBeVisible();
+      await expect(edit).toBeDisabled();
+      await request.post(`${fixture}/__test/review-release`, { data: {} });
+      await expect(alert(page)).toContainText("Não foi possível carregar");
+      await expect(effective).toHaveCount(0);
+      await expect(coverage).toHaveCount(0);
+      await expect(page.getByText("Estado da aprovação por confirmar", { exact: true })).toBeVisible();
+      await expect(edit).toHaveCount(0);
+      await expect(approve(page)).toHaveCount(0);
+
+      await refresh.click();
+      if (changeRecipient) {
+        await expect(page.getByText("A aprovação anterior deixou de estar efetiva.")).toBeVisible();
+        await expect(page.getByText("nova-revisao@atelier.example.test")).toBeVisible();
+        await expect(effective).toHaveCount(0);
+        for (const check of await claimChecks(page).all()) await expect(check).not.toBeChecked();
+        await expect(confirmation(page, "Confirmo o conteúdo apresentado")).not.toBeChecked();
+        await expect(confirmation(page, "Confirmo o destinatário de e-mail")).not.toBeChecked();
+        await expect(approve(page)).toBeDisabled();
+        await confirm(page);
+      } else {
+        await expect(effective).toHaveCount(2);
+        await expect(coverage).toHaveCount(2);
+        await expect(edit).toBeEnabled();
+      }
+      expect((await calls()).filter(call => call.operation === "approveRevision")).toHaveLength(1);
+    });
+}

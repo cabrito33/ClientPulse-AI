@@ -19,12 +19,15 @@ const diagnosticNames: Record<string, string> = {
   provider_failed: "Falha do fornecedor", no_safe_candidate: "Nenhuma alternativa válida",
 };
 
-export function RevisionSummary({ view: { clientName, revision } }: { view: { clientName: string; revision: Revision } }) {
+export function RevisionSummary({ view: { clientName, revision }, approvalFresh }: {
+  view: { clientName: string; revision: Revision }; approvalFresh: boolean;
+}) {
   const { generation, correction } = revision;
   const historical = revision.revisionId !== revision.currentRevisionId;
   const diagnostics = generation.diagnostics.filter(item => item !== generation.fallbackReason);
   const state = !revision.reviewable ? "Apenas diagnóstico" : historical ? "Histórica · só leitura" :
-    revision.approval.effectiveApproval ? "Aprovação efetiva" : revision.outcome === "no_content" ? "Relatório vazio" : "Em revisão";
+    revision.approval.effectiveApproval ? (approvalFresh ? "Aprovação efetiva" : "Estado da aprovação por confirmar") :
+      revision.outcome === "no_content" ? "Relatório vazio" : "Em revisão";
   return <section aria-label="Identificação da revisão" className={`${panel} space-y-3`}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0">
@@ -32,7 +35,7 @@ export function RevisionSummary({ view: { clientName, revision } }: { view: { cl
         <p className="mt-1 text-sm text-muted">{displayTime(revision.windowStart)} a {displayTime(revision.windowEnd)}</p>
         <p className="mt-1 text-sm text-muted">Revisão {revision.revisionId.slice(0, 8)}</p>
       </div>
-      <p className={`rounded-full px-3 py-1 text-sm font-medium ${revision.approval.effectiveApproval ? "bg-teal-soft text-teal" : "bg-gold-soft text-ink"}`}>{state}</p>
+      <p className={`rounded-full px-3 py-1 text-sm font-medium ${approvalFresh && revision.approval.effectiveApproval ? "bg-teal-soft text-teal" : "bg-gold-soft text-ink"}`}>{state}</p>
     </div>
     {generation.fallbackReason && <p className="rounded-lg bg-gold-soft p-3 text-sm text-ink">Alternativa determinística · {diagnosticNames[generation.fallbackReason] ?? "Geração sem candidato válido"}</p>}
     {diagnostics.length > 0 && <p className="text-sm text-muted">{diagnostics.map(item => diagnosticNames[item]).join(" · ")}</p>}
@@ -59,9 +62,10 @@ export function RevisionSummary({ view: { clientName, revision } }: { view: { cl
 
 export type ClaimDecisions = Record<string, "supported" | "unsupported" | undefined>;
 
-export function ClaimReview({ revision, draft, setDraft, decisions, decide, edit, save, locked, editable }: {
+export function ClaimReview({ revision, draft, setDraft, decisions, decide, edit, save, locked, editable, approvalFresh }: {
   revision: Revision; draft: Sections | null; setDraft: (value: Sections | null) => void; decisions: ClaimDecisions;
   decide: (id: string, value: ClaimDecisions[string]) => void; edit: () => void; save: () => void; locked: boolean; editable: boolean;
+  approvalFresh: boolean;
 }) {
   const sections = draft ?? revision.sections;
   const evidence = new Map(revision.evidence.map(item => [item.evidenceId, item]));
@@ -125,7 +129,8 @@ export function ClaimReview({ revision, draft, setDraft, decisions, decide, edit
                   aria-pressed={decisions[id] === "unsupported"}
                   onClick={() => decide(id, decisions[id] === "unsupported" ? undefined : "unsupported")}>Sem suporte</button>
               </div>}
-              <p className="text-sm text-muted">{revision.approval.effectiveApproval ? "Coberta pela aprovação efetiva" :
+              <p className="text-sm text-muted">{revision.approval.effectiveApproval
+                ? (approvalFresh ? "Coberta pela aprovação efetiva" : "Cobertura da aprovação por confirmar") :
                 decisions[id] === "supported" ? "Suporte factual revisto" :
                   decisions[id] === "unsupported" ? "Sem suporte confirmado. Corrige ou remove a afirmação." : "Suporte factual por confirmar"}</p>
             </>}
@@ -152,9 +157,9 @@ function ReviewCheck({ label, checked, change }: { label: string; checked: boole
   </label>;
 }
 
-export function RecipientReview({ revision, content, setContent, recipient, setRecipient, enabled, ready, approve }: {
+export function RecipientReview({ revision, content, setContent, recipient, setRecipient, enabled, ready, approve, approvalFresh }: {
   revision: Revision; content: boolean; setContent: (value: boolean) => void; recipient: boolean;
-  setRecipient: (value: boolean) => void; enabled: boolean; ready: boolean; approve: () => void;
+  setRecipient: (value: boolean) => void; enabled: boolean; ready: boolean; approve: () => void; approvalFresh: boolean;
 }) {
   const { deliverable, approval } = revision;
   const blocks = deliverable && renderReportBlocks({
@@ -176,8 +181,9 @@ export function RecipientReview({ revision, content, setContent, recipient, setR
       <h3 className="text-sm font-semibold text-ink">Destinatário · e-mail</h3>
       <p className={`mt-1 text-sm text-ink ${wrap}`}>{approval.recipientIntent.destination}</p>
     </div>}
-    {approval.effectiveApproval ? <div className={`rounded-lg bg-teal-soft p-3 text-sm text-teal ${wrap}`}>
-      <p className="font-semibold">Aprovação efetiva</p>
+    {approval.effectiveApproval ? <div className={`rounded-lg p-3 text-sm ${wrap} ${approvalFresh ? "bg-teal-soft text-teal" : "bg-gold-soft text-ink"}`}>
+      <p className="font-semibold">{approvalFresh ? "Aprovação efetiva" : "Última aprovação conhecida"}</p>
+      {!approvalFresh && <p>Uma leitura autorizada é necessária para confirmar o estado.</p>}
       <p>{displayTime(approval.effectiveApproval.approvedAt)}</p>
       <p>Aprovação {approval.effectiveApproval.approvalId}</p>
       <p>Revisão {approval.effectiveApproval.revisionId}</p>

@@ -171,6 +171,7 @@ export function ReviewWorkspace({ scope }: { scope: Scope }) {
   })}`;
   const editAllowed = !!revision?.reviewable && !!revision.sections && current &&
     !revision.approval.blockingReasons.includes("historical_context_changed") && !stale;
+  const approvalFresh = !stale && !busy;
 
   return <>
     <p role="status" aria-live="polite" className={busy || notice ? "mb-3 text-sm text-teal" : "sr-only"}>{busy || notice}</p>
@@ -184,7 +185,7 @@ export function ReviewWorkspace({ scope }: { scope: Scope }) {
     </details>}
     {!view && !busy && error !== "rollout_disabled" && <button className={buttonClass("secondary")} onClick={reload}>Consultar revisão</button>}
     {view && revision && <>
-      <RevisionSummary view={view} />
+      <RevisionSummary view={view} approvalFresh={approvalFresh} />
       <div className="my-4 flex flex-wrap items-center gap-2">
         <button className={buttonClass("secondary")} disabled={!!busy || !!draft} onClick={reload}>Atualizar estado</button>
         {!current && <ButtonLink href={revisionHref()} variant="secondary" prefetch={false}>Abrir revisão corrente</ButtonLink>}
@@ -194,10 +195,10 @@ export function ReviewWorkspace({ scope }: { scope: Scope }) {
         <ClaimReview revision={revision} draft={draft} setDraft={setDraft} decisions={decisions}
           decide={(id, value) => setDecisions(previous => ({ ...previous, [id]: value }))}
           edit={() => { if (revision.sections) { clearChecks(); setDraft(revision.sections); } }}
-          save={() => void mutate("saveRevision")} locked={!!busy || stale} editable={editAllowed} />
+          save={() => void mutate("saveRevision")} locked={!!busy || stale} editable={editAllowed} approvalFresh={approvalFresh} />
         <RecipientReview revision={revision} content={content} setContent={setContent} recipient={recipient} setRecipient={setRecipient}
           enabled={!busy && !stale && !draft && current && revision.approval.eligible && !revision.approval.effectiveApproval}
-          ready={ready} approve={() => void mutate("approveRevision")} />
+          ready={ready} approve={() => void mutate("approveRevision")} approvalFresh={approvalFresh} />
       </div>
     </>}
   </>;
