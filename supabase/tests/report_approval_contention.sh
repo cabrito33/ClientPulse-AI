@@ -71,6 +71,9 @@ for ordering in approve-approve approve-edit edit-approve approve-address addres
     test -z "$effective"
     if [[ "$expected" != ineffective ]]; then grep -Fq "$expected" "$stack/approval-second"; fi
   fi
+  if [[ "$ordering" == *address* ]]; then
+    test "$(report_review "#>>'{approval,recipientIntent,destination}'")" = "$ordering+Reviewed@Example.test"
+  fi
   echo "PASS: PostgreSQL observed overlapping $ordering transactions; verified $expected and $records approval rows"
 done
 

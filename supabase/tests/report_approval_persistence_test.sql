@@ -44,11 +44,23 @@ BEGIN
             RAISE EXCEPTION 'Approval scope, actor, recipient, time, digest or coverage mismatch';
         END IF;
     END LOOP;
+    SELECT * INTO STRICT saved FROM report_provenance_private.approvals WHERE id=(proof->>'current')::uuid;
+    SELECT * INTO STRICT win FROM report_provenance_private.windows WHERE id=saved.window_id;
+    BEGIN
+        DELETE FROM report_assignment_private.active_assignments WHERE client_id=win.client_id;
+        projection := public.read_report_approval(actor,win.client_id,win.window_start,win.window_end,NULL);
+        IF projection#>>'{approval,blockingReasons,0}' IS DISTINCT FROM 'historical_context_changed'
+            OR projection#>'{approval,effectiveApproval}' IS DISTINCT FROM 'null'::jsonb THEN
+            RAISE EXCEPTION 'A removed assignment left an effective approval';
+        END IF;
+        RAISE SQLSTATE 'P7002';
+    EXCEPTION WHEN SQLSTATE 'P7002' THEN NULL;
+    END;
     BEGIN
         UPDATE report_provenance_private.approvals SET destination='rewritten@example.test';
         RAISE EXCEPTION 'Approval history is mutable';
     EXCEPTION WHEN SQLSTATE '55000' THEN NULL;
     END;
-    RAISE NOTICE 'PASS: SQL confirms exact approval rows, actor/time, coherent scope, immutable history and privilege restrictions';
+    RAISE NOTICE 'PASS: SQL confirms exact approval rows, actor/time, coherent scope, assignment invalidation, immutable history and privilege restrictions';
 END
 $test$;
