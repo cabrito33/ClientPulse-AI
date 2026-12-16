@@ -746,6 +746,29 @@ export interface Database {
       [_ in never]: never;
     };
     Functions: {
+      approve_report_revision: {
+        Args: {
+          p_actor_id: string;
+          p_client_id: string;
+          p_confirmation: Json;
+          p_expected_revision_id: string;
+          p_recipient_binding: string;
+          p_render_digest: string;
+          p_window_end: string;
+          p_window_start: string;
+        };
+        Returns: Json;
+      };
+      read_report_approval: {
+        Args: {
+          p_actor_id: string;
+          p_client_id: string;
+          p_revision_id: string | null;
+          p_window_end: string;
+          p_window_start: string;
+        };
+        Returns: Json;
+      };
       correct_report_revision: {
         Args: {
           p_actor_id: string;

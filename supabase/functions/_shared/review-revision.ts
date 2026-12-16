@@ -10,6 +10,17 @@ const canonicalHour = (value: unknown): value is string => {
   const date = new Date(value);
   return Number.isFinite(date.getTime()) && date.toISOString() === value;
 };
+const renderDigest = /^render-v1\.[a-f0-9]{64}$/;
+const recipientBinding = /^recipient-v1\.[a-f0-9]{64}$/;
+
+function validConfirmation(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { version, claimIds, claimsReviewed, deliverableConfirmed, recipientConfirmed } = value as Record<string, unknown>;
+  return Object.keys(value).length === 5 && version === "review-v1" &&
+    Array.isArray(claimIds) && claimIds.length <= 30 &&
+    claimIds.every(id => typeof id === "string" && /^[1-3]\.(?:[1-9]|10)$/.test(id)) &&
+    [claimsReviewed, deliverableConfirmed, recipientConfirmed].every(check => typeof check === "boolean");
+}
 
 async function boundedBody(req: Request) {
   const reader = req.body?.getReader();
@@ -43,15 +54,24 @@ export function createRevisionReviewHandler() {
       if (!actor) return reply({ code: "unauthenticated" }, 401);
       const body = await boundedBody(req);
       const save = body?.operation === "saveRevision";
-      if (!body || (body.operation !== "readRevision" && !save) || !isReportUuid(body.clientId) ||
+      const approve = body?.operation === "approveRevision";
+      const fields = save ? ["expectedRevisionId", "candidate"] :
+        approve ? ["expectedRevisionId", "renderDigest", "recipientBinding", "confirmation"] : ["revisionId"];
+      if (!body || (body.operation !== "readRevision" && !save && !approve) || !isReportUuid(body.clientId) ||
           !canonicalHour(body.windowStart) || !canonicalHour(body.windowEnd) ||
           Date.parse(body.windowEnd) - Date.parse(body.windowStart) !== 604_800_000 ||
           Object.keys(body).some(key => !["operation", "clientId", "windowStart", "windowEnd",
-            ...(save ? ["expectedRevisionId", "candidate"] : ["revisionId"])].includes(key)) ||
-          (save ? !isReportUuid(body.expectedRevisionId) || !Object.hasOwn(body, "candidate") :
+            ...fields].includes(key)) ||
+          (save || approve ? !isReportUuid(body.expectedRevisionId) :
             Object.hasOwn(body, "revisionId") && !isReportUuid(body.revisionId))) {
         return reply({ code: "invalid_request" }, 400);
       }
+      if (save && !Object.hasOwn(body, "candidate")) return reply({ code: "invalid_request" }, 400);
+      if (approve && (typeof body.renderDigest !== "string" || !renderDigest.test(body.renderDigest) ||
+          typeof body.recipientBinding !== "string" || !recipientBinding.test(body.recipientBinding))) {
+        return reply({ code: "invalid_request" }, 400);
+      }
+      if (approve && !validConfirmation(body.confirmation)) return reply({ code: "confirmation_incomplete" }, 422);
       const { data: client, error: authorizationError } = await createUserClient(req).from("clients").select("id")
         .eq("id", body.clientId.toLowerCase()).maybeSingle();
       if (authorizationError) return reply({ code: "revision_unavailable" }, 503);
@@ -60,7 +80,19 @@ export function createRevisionReviewHandler() {
       const scope = { p_actor_id: actor.id, p_client_id: client.id,
         p_window_start: body.windowStart, p_window_end: body.windowEnd };
       const db = createAdminClient();
-      const { data, error } = await db.rpc("read_report_revision", { ...scope,
+      if (approve) {
+        const { data: result, error: failure } = await db.rpc("approve_report_revision", {
+          ...scope, p_expected_revision_id: body.expectedRevisionId.toLowerCase(), p_render_digest: body.renderDigest,
+          p_recipient_binding: body.recipientBinding, p_confirmation: body.confirmation,
+        });
+        if (failure?.code === "42501") return reply({ code: "not_found" }, 404);
+        if (failure || !result) return reply({ code: "approval_unconfirmed" }, 503);
+        if (result.code) {
+          return reply({ code: result.code }, result.code === "confirmation_incomplete" ? 422 : 409);
+        }
+        return reply(result, 200);
+      }
+      const { data, error } = await db.rpc(save ? "read_report_revision" : "read_report_approval", { ...scope,
         p_revision_id: (save ? body.expectedRevisionId : body.revisionId)?.toLowerCase() ?? null });
       if (error) return reply({ code: "revision_unavailable" }, 503);
       if (!data) return reply({ code: "not_found" }, 404);

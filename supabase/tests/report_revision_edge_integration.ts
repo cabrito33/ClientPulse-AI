@@ -112,7 +112,9 @@ strictEqual(afterSame.correction.validationPolicyVersion, candidatePolicyVersion
 strictEqual(afterSame.predecessorId, b.revisionId);
 await invoke(save(b, b.revisionId, equivalent), 409, ownerHeader, "revision_conflict");
 const originalAgain = await invoke({ ...read(b), revisionId: b.revisionId });
-deepStrictEqual(originalAgain, { ...original, currentRevisionId: same.revisionId });
+deepStrictEqual(originalAgain, { ...original, currentRevisionId: same.revisionId, approval: {
+  ...original.approval, eligible: false, blockingReasons: ["revision_conflict"],
+} });
 
 const claimText = "Unverified improvement of 300%. <b>literal text</b>";
 const changed = await invoke(save(b, same.revisionId, invalidCandidate(claimText, ["task-1"])));

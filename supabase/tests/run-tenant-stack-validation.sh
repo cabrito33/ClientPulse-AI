@@ -119,7 +119,9 @@ SQL
 
 check_scheduler
 mapfile -t migrations < <(find "$repo/supabase/migrations" -maxdepth 1 -name '*.sql' | LC_ALL=C sort)
-test "${#migrations[@]}" -eq 22
+test "${#migrations[@]}" -eq 23
+exact_approval="${migrations[22]}"
+test "$(basename "$exact_approval")" = 20261216103526_exact_report_approval.sql
 correction="${migrations[21]}"
 test "$(basename "$correction")" = 20261213221810_report_revision_corrections.sql
 review_lookup="${migrations[20]}"
@@ -227,6 +229,8 @@ if [[ "$mode" == clean ]]; then
   db_sql < "$review_lookup"
   echo "Applying $(basename "$correction")"
   db_sql < "$correction"
+  echo "Applying $(basename "$exact_approval")"
+  db_sql < "$exact_approval"
 fi
 
 if [[ "$mode" != upgrade-dirty ]]; then
@@ -297,6 +301,7 @@ SQL
   snapshot_data > "$stack/before-corrections-migration"
   snapshot_settings > "$stack/before-corrections-settings"
   db_sql < "$correction"
+  db_sql < "$exact_approval"
   snapshot_provenance_upgrade > "$stack/provenance-upgrade-after"
   cmp "$stack/provenance-upgrade-before" "$stack/provenance-upgrade-after"
   snapshot_data > "$stack/after-corrections-migration"
@@ -309,6 +314,7 @@ DECLARE
     c constant uuid := 'b3100000-0000-4000-8000-000000000001';
     actor constant uuid := 'b3000000-0000-4000-8000-000000000001';
     draft jsonb := public.read_report_revision(actor,c,'2026-11-30 09:00+00','2026-12-07 09:00+00',NULL);
+    review jsonb := public.read_report_approval(actor,c,'2026-11-30 09:00+00','2026-12-07 09:00+00',NULL);
 BEGIN
     IF draft->>'outcome' IS DISTINCT FROM 'requires_semantic_review'
         OR draft#>>'{deliverable,sections,0,claims,0}' IS DISTINCT FROM 'Historic generated claim' THEN
@@ -320,6 +326,14 @@ BEGIN
         RAISE EXCEPTION 'Pre-migration draft was editable without a trusted assignment binding';
     EXCEPTION WHEN SQLSTATE '55000' THEN NULL;
     END;
+    IF review#>>'{approval,blockingReasons,0}' IS DISTINCT FROM 'historical_context_changed'
+        OR public.approve_report_revision(actor,c,'2026-11-30 09:00+00','2026-12-07 09:00+00',
+            (draft->>'revisionId')::uuid,draft->>'renderDigest',review#>>'{approval,recipientIntent,binding}','{}')
+            ->>'code' IS DISTINCT FROM 'historical_context_changed'
+        OR EXISTS (SELECT FROM report_provenance_private.approvals)
+        OR EXISTS (SELECT FROM report_provenance_private.recipient_versions) THEN
+        RAISE EXCEPTION 'Pre-migration history acquired approval or recipient version data';
+    END IF;
     RAISE NOTICE 'PASS: DP-06 history and its canonical content survive the upgrade; unbound history remains read-only';
 END
 $test$;
@@ -346,7 +360,7 @@ const relationship = /(foreignKeyName:\s*"report_config_current_agency_id_client
 const resolver = /"?resolve_report_generation_context"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*Json\s*[;,]?\s*\}[;,]?/;
 const provenance = /"?persist_report_revision"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*string\s*[;,]?\s*\}[;,]?/;
 const reviewLookup = /"?read_report_review_target"?\s*:\s*\{\s*Args:\s*\{([^}]*)\}\s*[;,]?\s*Returns:\s*Json\s*[;,]?\s*\}[;,]?/;
-const editing = ["read_report_revision", "correct_report_revision"].map(name =>
+const editing = ["read_report_revision", "correct_report_revision", "read_report_approval", "approve_report_revision"].map(name =>
   new RegExp(`"?${name}"?\\s*:\\s*\\{\\s*Args:\\s*\\{([^}]*)\\}\\s*[;,]?\\s*Returns:\\s*Json\\s*[;,]?\\s*\\}[;,]?`));
 for (const source of [after, tracked]) {
   const match = resolver.exec(source);
@@ -380,7 +394,8 @@ JS
 const source = require("node:fs").readFileSync(process.argv[2], "utf8");
 for (const name of ["report_templates", "report_template_versions", "report_config_versions",
                     "report_config_current", "save_report_template", "save_report_configuration", "persist_report_revision",
-                    "read_report_review_target", "read_report_revision", "correct_report_revision"]) {
+                    "read_report_review_target", "read_report_revision", "correct_report_revision",
+                    "read_report_approval", "approve_report_revision"]) {
   const match = new RegExp('(?:^|[\\s{;,])["\']?'+name+'["\']?\\s*:\\s*\\{').exec(source);
   if (!match) throw new Error("Missing declaration for " + name);
   const start = match.index + match[0].length - 1;
@@ -407,6 +422,7 @@ JS
   legacy_tables=(public.reports public.report_tasks public.portal_tokens public.delivery_logs public.sprint_metrics public.clients public.audit_logs)
   private_tables=(report_provenance_private.windows report_provenance_private.revisions report_provenance_private.evidence \
     report_provenance_private.claims report_provenance_private.claim_evidence)
+  approval_tables=(report_provenance_private.approvals report_provenance_private.recipient_versions)
   settings_tables=(public.report_templates public.report_template_versions public.report_config_versions public.report_config_current \
     report_assignment_private.board_fields report_assignment_private.active_assignments)
   snapshot_tables() {
@@ -420,11 +436,12 @@ JS
       --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY,SCHEDULED_FUNCTION_SECRET,NEXT_PUBLIC_APP_URL \
       "$edge_test" "$stack/status.json" "$edge_auth" "$1" "$stack"
   }
-  snapshot_tables "${legacy_tables[@]}" "${settings_tables[@]}" "${private_tables[@]}" > "$stack/generation-before"
+  snapshot_tables "${legacy_tables[@]}" "${settings_tables[@]}" "${private_tables[@]}" "${approval_tables[@]}" > "$stack/generation-before"
   run_generation_edge preview
-  snapshot_tables "${legacy_tables[@]}" "${settings_tables[@]}" "${private_tables[@]}" > "$stack/preview-after"
+  snapshot_tables "${legacy_tables[@]}" "${settings_tables[@]}" "${private_tables[@]}" "${approval_tables[@]}" > "$stack/preview-after"
   cmp "$stack/generation-before" "$stack/preview-after"
-  echo 'PASS: preview leaves 18 application tables unchanged, including all five provenance tables'
+  echo 'PASS: preview leaves 20 application tables unchanged, including approvals and recipient versions'
+  snapshot_tables "${approval_tables[@]}" > "$stack/before-generation-approvals"
   snapshot_tables "${legacy_tables[@]}" > "$stack/legacy-before"
   run_generation_edge exercise
   run_generation_edge assignment > "$stack/assignment-phase.log" 2>&1 &
@@ -457,8 +474,17 @@ SQL
     --allow-write="$stack/revision-proof.json" --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY \
     "$review_test" "$stack/status.json" "$edge_auth" "$stack/generation-proof.json" "$stack/revision-proof.json"
   db_sql -v revision_proof="$(cat "$stack/revision-proof.json")" < "$repo/supabase/tests/report_revision_correction_test.sql"
+  snapshot_tables "${approval_tables[@]}" > "$stack/before-review-approvals"
+  cmp "$stack/before-generation-approvals" "$stack/before-review-approvals"
+  approval_test="$repo/supabase/tests/report_approval_edge_integration.ts"
+  deno check --no-lock --node-modules-dir=none "$approval_test"
+  timeout 60s deno run "${edge_options[@]}" --allow-read="$stack/status.json,$edge_auth,$stack/generation-proof.json" \
+    --allow-write="$stack/approval-proof.json" --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY \
+    "$approval_test" "$stack/status.json" "$edge_auth" "$stack/generation-proof.json" "$stack/approval-proof.json"
+  db_sql -v approval_proof="$(cat "$stack/approval-proof.json")" < "$repo/supabase/tests/report_approval_persistence_test.sql"
   snapshot_tables "${legacy_tables[@]}" > "$stack/legacy-after"
   cmp "$stack/legacy-before" "$stack/legacy-after"
-  echo 'PASS: generation and corrections leave legacy reports, tasks, portal, metrics, clients, audit and delivery unchanged'
+  echo 'PASS: generation, corrections and approvals leave legacy approval, reports, tasks, portal, metrics, clients, audit and delivery unchanged'
+  source "$repo/supabase/tests/report_approval_contention.sh"
 fi
 check_scheduler
