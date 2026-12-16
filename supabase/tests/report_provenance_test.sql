@@ -25,6 +25,7 @@ $$;
 
 DO $$
 DECLARE
+    has_approval boolean;
     owner_a constant uuid := 'a3000000-0000-4000-8000-000000000001';
     owner_b constant uuid := 'a3000000-0000-4000-8000-000000000002';
     client_a constant uuid := 'a3100000-0000-4000-8000-000000000001';
@@ -159,7 +160,12 @@ BEGIN
         OR (SELECT r.evidence_digest FROM report_provenance_private.revisions r WHERE id=fallback) IS NOT DISTINCT FROM
            (SELECT r.evidence_digest FROM report_provenance_private.revisions r WHERE id=second_a)
         OR EXISTS (SELECT FROM information_schema.columns WHERE table_schema='report_provenance_private'
+            AND table_name IN ('windows','revisions','evidence','claims','claim_evidence')
             AND column_name IN ('approval_id','approved_at','delivery_status','recipient')) THEN RAISE EXCEPTION 'Incorrect fallback or authority state'; END IF;
+    IF to_regclass('report_provenance_private.approvals') IS NOT NULL THEN
+        EXECUTE 'SELECT EXISTS (SELECT FROM report_provenance_private.approvals)' INTO has_approval;
+        IF has_approval THEN RAISE EXCEPTION 'Generation created approval records'; END IF;
+    END IF;
     RAISE NOTICE 'PASS: invalid, failed, provider-failure and reviewable fallback provenance without approval';
 
     PERFORM set_config('request.jwt.claim.sub',owner_a::text,true);
