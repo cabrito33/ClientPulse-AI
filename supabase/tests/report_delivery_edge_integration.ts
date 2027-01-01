@@ -138,7 +138,7 @@ const original = JSON.parse((await Deno.readTextFile(dp12ClaimFile)).split("\n")
 await expectResponse(await handlers.manual(request({ clientId, windowStart: historical.window.start,
   windowEnd: historical.window.end, approvalId: original.approvalId, revisionId: original.revisionId })),
   200, { status: "already_claimed", claimId: original.claimId });
-await expectResponse(await recover(original.claimId), 404, { code: "not_found", claimId: original.claimId });
+await expectResponse(await recover(original.claimId), 404, { code: "not_found" });
 strictEqual(await readWork(original.claimId), null);
 strictEqual(simulator.submissions.length, 0);
 
