@@ -125,3 +125,106 @@ test("a rejected adapter or incompatible projection never invokes an adapter", a
     "evidence_not_persistable");
   assert.equal(calls, 0);
 });
+
+test("cross-client raw source IDs, URL claims and malformed provider envelopes trigger safe fallback", async () => {
+  const signals = [];
+  const custom = (id, response) => ({
+    id,
+    requestedModel: "fixture/custom-stub",
+    async submit(_request, signal) {
+      signals.push(signal);
+      return response;
+    },
+  });
+
+  const rawIdResult = await evaluateReport(boardFixture("b"), custom("provider-c", {
+    kind: "response",
+    actualModel: "fixture/custom-model",
+    text: JSON.stringify({
+      sections: [
+        { type: "done", claims: [{ text: "Completed item.", evidenceIds: ["item-north"] }] },
+        { type: "blockers", claims: [] },
+        { type: "next_steps", claims: [] },
+      ],
+    }),
+  }));
+  assert.equal(rawIdResult.status, "fallback_requires_review");
+  assert.equal(rawIdResult.providerOutcome, "invalid_candidate");
+  assert.deepEqual(rawIdResult.provenance.diagnostics, ["invalid_evidence_id"]);
+  assert.doesNotMatch(JSON.stringify(rawIdResult), /item-north|Atualizar o índice/);
+
+  const urlClaimResult = await evaluateReport(boardFixture(), custom("provider-c", {
+    kind: "response",
+    actualModel: "fixture/custom-model",
+    text: JSON.stringify({
+      sections: [
+        { type: "done", claims: [{ text: "See https://synthetic.example.invalid/ref", evidenceIds: ["task-2"] }] },
+        { type: "blockers", claims: [] },
+        { type: "next_steps", claims: [] },
+      ],
+    }),
+  }));
+  assert.equal(urlClaimResult.status, "fallback_requires_review");
+  assert.equal(urlClaimResult.providerOutcome, "invalid_candidate");
+  assert.deepEqual(urlClaimResult.provenance.diagnostics, ["invalid_schema"]);
+
+  const malformedEnvelopeResult = await evaluateReport(boardFixture(), custom("provider-c", {
+    kind: "response",
+    actualModel: "invalid model with spaces",
+    text: "ignored",
+  }));
+  assert.equal(malformedEnvelopeResult.status, "fallback_requires_review");
+  assert.equal(malformedEnvelopeResult.providerOutcome, "provider_failure");
+  assert.deepEqual(malformedEnvelopeResult.provenance.diagnostics, ["provider_failed"]);
+  assert.equal(malformedEnvelopeResult.provenance.actualModel, null);
+
+  assert.equal(signals.length, 3);
+  assert.ok(signals.every(signal => signal instanceof AbortSignal));
+});
+
+test("URL-only titles are redacted and excluded item titles do not reach the provider", async () => {
+  const fixture = boardFixture();
+  fixture.selection.snapshot.items[1].title = "https://synthetic.example.invalid/private";
+  fixture.selection.snapshot.items[0].title = "EXCLUDED_OTHER_CLIENT_TITLE";
+  let observed;
+  const result = await evaluateReport(fixture, syntheticProvider("provider-a", null, request => { observed = request; }));
+  assert.equal(result.status, "requires_semantic_review");
+  assert.equal(result.selection.evidence[0].title, "[title withheld]");
+  assert.doesNotMatch(observed.input, /synthetic\.example\.invalid|EXCLUDED_OTHER_CLIENT_TITLE/);
+});
+
+test("a surrogate pair split at the 160-unit title cap triggers evidence_not_persistable", async () => {
+  // Pins current behavior: selectClientItems slices UTF-16 code units at 160 before compatibility checks.
+  const fixture = boardFixture();
+  fixture.selection.snapshot.items[1].title = "a".repeat(159) + "😀";
+  let calls = 0;
+  const result = await evaluateReport(fixture, syntheticProvider("provider-a", null, () => { calls++; }));
+  assert.equal(result.status, "evidence_not_persistable");
+  assert.equal(result.selection.evidence[0].title.length, 160);
+  assert.equal(calls, 0);
+});
+
+test("a colliding report-local evidence ID still passes structural checks and requires semantic review", async () => {
+  // Documents an inherent limitation: local IDs cannot detect semantic cross-client mix-ups if the ID exists locally.
+  const collidingProvider = {
+    id: "provider-c",
+    requestedModel: "fixture/custom-stub",
+    async submit() {
+      return {
+        kind: "response",
+        actualModel: "fixture/custom-model",
+        text: JSON.stringify({
+          sections: [
+            { type: "done", claims: [{ text: "Completed: Check the sample navigation", evidenceIds: ["task-1"] }] },
+            { type: "blockers", claims: [] },
+            { type: "next_steps", claims: [] },
+          ],
+        }),
+      };
+    },
+  };
+  const result = await evaluateReport(boardFixture(), collidingProvider);
+  assert.equal(result.status, "requires_semantic_review");
+  assert.deepEqual(result.provenance.diagnostics, []);
+  assert.equal(result.requiresSemanticReview, true);
+});
