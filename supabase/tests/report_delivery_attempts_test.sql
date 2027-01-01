@@ -66,8 +66,13 @@ BEGIN
     SELECT c.agency_id,a.user_id INTO STRICT agency,actor FROM public.clients c JOIN public.agencies a ON a.id=c.agency_id
         WHERE c.id=client;
     SELECT id INTO STRICT session_id FROM auth.sessions WHERE user_id=actor ORDER BY created_at DESC LIMIT 1;
-    prepared := public.prepare_report_delivery(agency,client,'2026-03-30 09:00+00','2026-04-06 09:00+00',
-        'email','scheduled',NULL,NULL,NULL,NULL,profile,3600);
+    -- Replay the exact DP-12 binding, including when the UI has already approved a later revision.
+    SELECT w.window_start,w.window_end,a.revision_id,a.id INTO STRICT window_start,window_end,revision,previous_claim
+    FROM report_provenance_private.delivery_claims d
+    JOIN report_provenance_private.windows w ON w.id=d.window_id
+    JOIN report_provenance_private.approvals a ON a.id=d.approval_id WHERE w.client_id=client;
+    prepared := public.prepare_report_delivery(agency,client,window_start,window_end,'email','manual',actor,session_id,
+        revision,previous_claim,profile,3600);
     PERFORM pg_temp.expect_delivery(prepared,'status','already_claimed');
     previous_claim := (prepared->>'claimId')::uuid;
     PERFORM pg_temp.expect_delivery(public.begin_report_delivery_attempt(agency,client,previous_claim,profile,request_digest),'code','not_found');
