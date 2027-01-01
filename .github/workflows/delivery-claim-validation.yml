@@ -6,6 +6,7 @@ on:
       - feat/cp2-08-delivery-claim
       - feat/cp2-08-delivery-flow
       - feat/cp2-08-delivery-reconciliation
+      - feat/cp2-08-delivery-reconciliation-integration
 
 permissions:
   contents: read

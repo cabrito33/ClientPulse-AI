@@ -501,17 +501,7 @@ SQL
   cmp "$stack/legacy-before" "$stack/legacy-after"
   echo 'PASS: generation, corrections and approvals leave legacy approval, reports, tasks, portal, metrics, clients, audit and delivery unchanged'
   source "$repo/supabase/tests/report_approval_contention.sh"
-  db_sql -c "NOTIFY pgrst, 'reload schema';"
   snapshot_tables "${legacy_tables[@]}" > "$stack/before-delivery-simulation"
-  delivery_test="$repo/supabase/tests/report_delivery_edge_integration.ts"
-  deno check --no-lock --node-modules-dir=none "$delivery_test"
-  timeout 60s deno run "${edge_options[@]}" --allow-read="$stack/status.json,$edge_auth" \
-    --allow-write="$stack/delivery-proof.json" --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY \
-    "$delivery_test" "$stack/status.json" "$edge_auth" "$stack/delivery-proof.json"
-  db_sql -v delivery_proof="$(cat "$stack/delivery-proof.json")" < "$repo/supabase/tests/report_delivery_persistence_test.sql"
-  snapshot_tables "${legacy_tables[@]}" > "$stack/after-delivery-simulation"
-  cmp "$stack/before-delivery-simulation" "$stack/after-delivery-simulation"
-  echo 'PASS: both Project 2 delivery paths leave the Project 1 data and logs unchanged'
   attempt_upgrade_tables=(report_provenance_private.delivery_claims "${approval_tables[@]}")
   snapshot_tables "${attempt_upgrade_tables[@]}" > "$stack/before-attempt-migration"
   db_sql < "$delivery_attempts"
@@ -522,5 +512,18 @@ SQL
   snapshot_tables "${legacy_tables[@]}" > "$stack/after-delivery-attempts"
   cmp "$stack/before-delivery-simulation" "$stack/after-delivery-attempts"
   echo 'PASS: attempt migration preserved all existing claims and approvals; attempt scenarios left Project 1 data unchanged'
+  db_sql < "$repo/supabase/tests/fixtures/delivery_runtime_clock.sql"
+  db_sql -c "NOTIFY pgrst, 'reload schema';"
+  delivery_test="$repo/supabase/tests/report_delivery_edge_integration.ts"
+  deno check --no-lock --node-modules-dir=none "$delivery_test"
+  timeout 90s deno run "${edge_options[@]}" \
+    --allow-read="$stack/status.json,$edge_auth,$stack/generation-proof.json,$stack/delivery-manual" \
+    --allow-write="$stack/delivery-proof.json" --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY \
+    "$delivery_test" "$stack/status.json" "$edge_auth" "$stack/delivery-proof.json" "$stack/generation-proof.json" "$stack/delivery-manual"
+  db_sql -c 'DROP FUNCTION public.test_age_delivery_attempt(uuid,text);'
+  db_sql -v delivery_proof="$(cat "$stack/delivery-proof.json")" < "$repo/supabase/tests/report_delivery_persistence_test.sql"
+  snapshot_tables "${legacy_tables[@]}" > "$stack/after-delivery-runtime"
+  cmp "$stack/before-delivery-simulation" "$stack/after-delivery-runtime"
+  echo 'PASS: manual, scheduled and recovery runtime paths leave the Project 1 data and logs unchanged'
 fi
 check_scheduler
