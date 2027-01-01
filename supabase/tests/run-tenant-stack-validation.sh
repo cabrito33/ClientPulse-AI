@@ -119,7 +119,9 @@ SQL
 
 check_scheduler
 mapfile -t migrations < <(find "$repo/supabase/migrations" -maxdepth 1 -name '*.sql' | LC_ALL=C sort)
-test "${#migrations[@]}" -eq 24
+test "${#migrations[@]}" -eq 25
+delivery_attempts="${migrations[24]}"
+test "$(basename "$delivery_attempts")" = 20270101204841_report_delivery_attempts.sql
 delivery_claim="${migrations[23]}"
 test "$(basename "$delivery_claim")" = 20270101202139_atomic_report_delivery_claim.sql
 exact_approval="${migrations[22]}"
@@ -510,5 +512,15 @@ SQL
   snapshot_tables "${legacy_tables[@]}" > "$stack/after-delivery-simulation"
   cmp "$stack/before-delivery-simulation" "$stack/after-delivery-simulation"
   echo 'PASS: both Project 2 delivery paths leave the Project 1 data and logs unchanged'
+  attempt_upgrade_tables=(report_provenance_private.delivery_claims "${approval_tables[@]}")
+  snapshot_tables "${attempt_upgrade_tables[@]}" > "$stack/before-attempt-migration"
+  db_sql < "$delivery_attempts"
+  snapshot_tables "${attempt_upgrade_tables[@]}" > "$stack/after-attempt-migration"
+  cmp "$stack/before-attempt-migration" "$stack/after-attempt-migration"
+  db_sql < "$repo/supabase/tests/report_delivery_attempts_test.sql"
+  source "$repo/supabase/tests/report_delivery_attempt_contention.sh"
+  snapshot_tables "${legacy_tables[@]}" > "$stack/after-delivery-attempts"
+  cmp "$stack/before-delivery-simulation" "$stack/after-delivery-attempts"
+  echo 'PASS: attempt migration preserved all existing claims and approvals; attempt scenarios left Project 1 data unchanged'
 fi
 check_scheduler

@@ -1,10 +1,11 @@
-name: DP-12 disposable Supabase
+name: Project 2 disposable Supabase
 
 on:
   push:
     branches:
       - feat/cp2-08-delivery-claim
       - feat/cp2-08-delivery-flow
+      - feat/cp2-08-delivery-reconciliation
 
 permissions:
   contents: read
