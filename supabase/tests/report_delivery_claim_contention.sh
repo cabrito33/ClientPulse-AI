@@ -37,6 +37,8 @@ SQL
 test "$(db_sql -Atc "SET ROLE service_role; SELECT $delivery_rpc(${delivery_manual/$delivery_session/00000000-0000-0000-0000-000000000001})->>'code'" | tail -1)" = reviewer_session_required
 test "$(db_sql -Atc "SET ROLE service_role; SELECT $delivery_rpc(${delivery_manual/$delivery_agency/00000000-0000-0000-0000-000000000001})->>'code'" | tail -1)" = not_found
 test "$(db_sql -Atc "SET ROLE service_role; SELECT $delivery_rpc(${delivery_manual/$delivery_approval/00000000-0000-0000-0000-000000000001})->>'code'" | tail -1)" = approval_conflict
+test "$(db_sql -qAtc "BEGIN; UPDATE public.clients SET email='changed@example.test' WHERE id='$delivery_client';
+    SET ROLE service_role; SELECT $delivery_rpc($delivery_manual)->>'code'; ROLLBACK;")" = approval_required
 test "$(db_sql -Atc 'SELECT count(*) FROM report_provenance_private.delivery_claims')" = 0
 
 delivery_fifo="$stack/delivery-claims-fifo"
