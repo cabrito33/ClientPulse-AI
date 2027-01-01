@@ -119,7 +119,9 @@ SQL
 
 check_scheduler
 mapfile -t migrations < <(find "$repo/supabase/migrations" -maxdepth 1 -name '*.sql' | LC_ALL=C sort)
-test "${#migrations[@]}" -eq 23
+test "${#migrations[@]}" -eq 24
+delivery_claim="${migrations[23]}"
+test "$(basename "$delivery_claim")" = 20270101202139_atomic_report_delivery_claim.sql
 exact_approval="${migrations[22]}"
 test "$(basename "$exact_approval")" = 20261216103526_exact_report_approval.sql
 correction="${migrations[21]}"
@@ -484,6 +486,12 @@ SQL
     --allow-write="$stack/approval-proof.json" --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY \
     "$approval_test" "$stack/status.json" "$edge_auth" "$stack/generation-proof.json" "$stack/approval-proof.json"
   db_sql -v approval_proof="$(cat "$stack/approval-proof.json")" < "$repo/supabase/tests/report_approval_persistence_test.sql"
+  # Apply DP-12 with existing approvals and verify that the upgrade does not rewrite them.
+  snapshot_tables "${approval_tables[@]}" > "$stack/before-delivery-migration"
+  db_sql < "$delivery_claim"
+  snapshot_tables "${approval_tables[@]}" > "$stack/after-delivery-migration"
+  cmp "$stack/before-delivery-migration" "$stack/after-delivery-migration"
+  source "$repo/supabase/tests/report_delivery_claim_contention.sh"
   if [[ "${VALIDATE_REVIEW_APPLICATION:-}" == 1 ]]; then
     bash "$repo/supabase/tests/run-review-application-validation.sh" "$repo" "$stack" "$edge_auth"
   fi
