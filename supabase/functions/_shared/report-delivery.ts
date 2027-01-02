@@ -4,6 +4,7 @@ import {
 } from "./report-delivery-execution.ts";
 import type { ReportDeliverySimulator } from "./report-delivery-simulator.ts";
 import { isReportUuid } from "./report-generation.ts";
+import { readResendRequest, requestReportResend } from "./report-resend.ts";
 import { createUserClient, getAuthenticatedUser } from "./supabaseClient.ts";
 
 type Runtime = { scheduledSecret: string; simulator: ReportDeliverySimulator };
@@ -18,6 +19,25 @@ function isScope(value: unknown, fields: string[]): value is DeliveryScope & Rec
     hour(value.windowStart) && hour(value.windowEnd) && Date.parse(value.windowEnd) - Date.parse(value.windowStart) === 604_800_000;
 }
 
+async function reviewerIdentity(req: Request) {
+  const token = req.headers.get("Authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+  if (!token) return failure("unauthenticated", 401);
+  const actor = await getAuthenticatedUser(req);
+  return actor && !actor.is_anonymous ? { token, actorId: actor.id } : failure("unauthenticated", 401);
+}
+
+async function scopedReviewer(req: Request, identity: { token: string; actorId: string }, clientId: string, unavailable: string) {
+  const user = createUserClient(req);
+  const { data: verified } = await user.auth.getClaims(identity.token);
+  if (verified?.claims.sub !== identity.actorId || !isReportUuid(verified.claims.session_id)) {
+    return failure("reviewer_session_required", 401);
+  }
+  const { data: client, error } = await user.from("clients").select("agency_id").eq("id", clientId.toLowerCase()).maybeSingle();
+  if (error) return failure(unavailable, 503);
+  if (!client) return failure("not_found", 404);
+  return { agencyId: client.agency_id, actorId: identity.actorId, sessionId: verified.claims.session_id };
+}
+
 // Trusted isolated runtime only. The existing Project 1 entrypoints do not register these handlers.
 export function createReportDeliveryHandlers({ scheduledSecret, simulator }: Runtime) {
   function authorizeScheduler(req: Request) {
@@ -30,27 +50,33 @@ export function createReportDeliveryHandlers({ scheduledSecret, simulator }: Run
     async manual(req: Request) {
       if (req.method !== "POST") return failure("method_not_allowed", 405);
       try {
-        const token = req.headers.get("Authorization")?.match(/^Bearer (\S+)$/i)?.[1];
-        if (!token) return failure("unauthenticated", 401);
-        const actor = await getAuthenticatedUser(req);
-        if (!actor || actor.is_anonymous) return failure("unauthenticated", 401);
+        const identity = await reviewerIdentity(req);
+        if (identity instanceof Response) return identity;
         const body = await readBoundedJson(req, 2048);
         if (!isScope(body, ["revisionId", "approvalId"]) || !isReportUuid(body.revisionId) || !isReportUuid(body.approvalId)) {
           return failure("invalid_request", 400);
         }
-        const user = createUserClient(req);
-        const { data: verified } = await user.auth.getClaims(token);
-        if (verified?.claims.sub !== actor.id || !isReportUuid(verified.claims.session_id)) {
-          return failure("reviewer_session_required", 401);
-        }
-        const { data: client, error } = await user.from("clients").select("agency_id").eq("id", body.clientId.toLowerCase()).maybeSingle();
-        if (error) return failure("claim_unconfirmed", 503);
-        if (!client) return failure("not_found", 404);
-        return await prepareDelivery(body, { mode: "manual", agencyId: client.agency_id, actorId: actor.id,
-          sessionId: verified.claims.session_id, revisionId: body.revisionId.toLowerCase(), approvalId: body.approvalId.toLowerCase(),
+        const reviewer = await scopedReviewer(req, identity, body.clientId, "claim_unconfirmed");
+        if (reviewer instanceof Response) return reviewer;
+        return await prepareDelivery(body, { mode: "manual", ...reviewer,
+          revisionId: body.revisionId.toLowerCase(), approvalId: body.approvalId.toLowerCase(),
         }, simulator);
       } catch {
         return failure("claim_unconfirmed", 503);
+      }
+    },
+    async resend(req: Request) {
+      if (req.method !== "POST") return failure("method_not_allowed", 405);
+      try {
+        const identity = await reviewerIdentity(req);
+        if (identity instanceof Response) return identity;
+        const input = readResendRequest(await readBoundedJson(req, 2048));
+        if (!input) return failure("invalid_request", 400);
+        const reviewer = await scopedReviewer(req, identity, input.clientId, "resend_unconfirmed");
+        if (reviewer instanceof Response) return reviewer;
+        return await requestReportResend(input, reviewer, simulator);
+      } catch {
+        return failure("resend_unconfirmed", 503);
       }
     },
     async scheduled(req: Request) {

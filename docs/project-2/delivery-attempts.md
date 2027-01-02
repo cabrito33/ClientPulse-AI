@@ -36,7 +36,7 @@ The scheduler also has an isolated recovery handler that accepts an authenticate
 
 The [simulator](../../supabase/functions/_shared/report-delivery-simulator.ts) verifies observations against its own ledger, binding the receipt or rejection reference to the provider account, key, attempt and exact request digest. A known ambiguous contact stays unresolved until the simulator has affirmative evidence. For an expired permit that never reached a live simulator account, that account can issue a negative certificate by sealing the attempt against any later submission. A new simulator instance has a different account profile, so losing its ledger gives no evidence about the old account. Worker recovery tests retain the simulator account while replacing the worker and losing RPC responses.
 
-Both entrypoints and the recovery handler run in the disposable harness. Live provider integration, automatic scheduling of recovery work and deliberate audited resends remain release steps.
+Both entrypoints and the recovery handler run in the disposable harness. [Deliberate audited resends](delivery-resends.md) use a separate authorization and transport permit. Live provider integration and automatic scheduling of recovery work remain release steps.
 
 ## Reproduction
 

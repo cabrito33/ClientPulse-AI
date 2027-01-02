@@ -8,6 +8,7 @@ on:
       - feat/cp2-08-delivery-reconciliation
       - feat/cp2-08-delivery-reconciliation-integration
       - feat/cp2-08-audited-resends
+      - feat/cp2-08-audited-resends-integration
 
 permissions:
   contents: read

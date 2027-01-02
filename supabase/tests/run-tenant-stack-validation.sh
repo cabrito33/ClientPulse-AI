@@ -532,10 +532,24 @@ SQL
   db_sql < "$delivery_resends"
   db_sql < "$repo/supabase/tests/report_delivery_resends_test.sql"
   source "$repo/supabase/tests/report_delivery_resend_contention.sh"
+  db_sql -At > "$stack/resend-cases.json" <<'SQL'
+SELECT jsonb_object_agg(to_char(w.window_end AT TIME ZONE 'UTC','YYYY-MM-DD'),jsonb_build_object(
+    'clientId',w.client_id,'claimId',d.id,'windowStart',w.window_start,'windowEnd',w.window_end))
+FROM report_provenance_private.delivery_claims d JOIN report_provenance_private.windows w ON w.id=d.window_id
+WHERE w.client_id='b3100000-0000-4000-8000-000000000002' AND w.window_end IN (
+    '2026-06-08 09:00+00','2026-06-15 09:00+00','2026-06-22 09:00+00','2026-08-03 09:00+00','2026-08-10 09:00+00');
+SQL
+  db_sql -c "NOTIFY pgrst, 'reload schema';"
+  resend_test="$repo/supabase/tests/report_delivery_resend_edge_integration.ts"
+  deno check --no-lock --node-modules-dir=none "$resend_test"
+  timeout 60s deno run "${edge_options[@]}" --allow-read="$stack/status.json,$edge_auth,$stack/resend-cases.json" \
+    --allow-write="$stack/resend-proof.json" --allow-env=SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY \
+    "$resend_test" "$stack/status.json" "$edge_auth" "$stack/resend-cases.json" "$stack/resend-proof.json"
+  db_sql -v resend_proof="$(cat "$stack/resend-proof.json")" < "$repo/supabase/tests/report_delivery_resend_persistence_test.sql"
   snapshot_tables "${ordinary_tables[@]}" > "$stack/after-delivery-resends"
   cmp "$stack/before-delivery-resends" "$stack/after-delivery-resends"
   snapshot_tables "${legacy_tables[@]}" > "$stack/legacy-after-resends"
   cmp "$stack/before-delivery-simulation" "$stack/legacy-after-resends"
-  echo 'PASS: resend migration and authorizations preserve ordinary claim and attempt history and Project 1 data'
+  echo 'PASS: resend migration and simulated runtime preserve ordinary claim and attempt history and Project 1 data'
 fi
 check_scheduler
