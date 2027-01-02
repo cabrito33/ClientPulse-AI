@@ -119,7 +119,9 @@ SQL
 
 check_scheduler
 mapfile -t migrations < <(find "$repo/supabase/migrations" -maxdepth 1 -name '*.sql' | LC_ALL=C sort)
-test "${#migrations[@]}" -eq 25
+test "${#migrations[@]}" -eq 26
+delivery_resends="${migrations[25]}"
+test "$(basename "$delivery_resends")" = 20270102111648_audited_report_resends.sql
 delivery_attempts="${migrations[24]}"
 test "$(basename "$delivery_attempts")" = 20270101204841_report_delivery_attempts.sql
 delivery_claim="${migrations[23]}"
@@ -525,5 +527,15 @@ SQL
   snapshot_tables "${legacy_tables[@]}" > "$stack/after-delivery-runtime"
   cmp "$stack/before-delivery-simulation" "$stack/after-delivery-runtime"
   echo 'PASS: manual, scheduled and recovery runtime paths leave the Project 1 data and logs unchanged'
+  ordinary_tables=(report_provenance_private.delivery_claims report_provenance_private.delivery_executions report_provenance_private.delivery_attempts)
+  snapshot_tables "${ordinary_tables[@]}" > "$stack/before-delivery-resends"
+  db_sql < "$delivery_resends"
+  db_sql < "$repo/supabase/tests/report_delivery_resends_test.sql"
+  source "$repo/supabase/tests/report_delivery_resend_contention.sh"
+  snapshot_tables "${ordinary_tables[@]}" > "$stack/after-delivery-resends"
+  cmp "$stack/before-delivery-resends" "$stack/after-delivery-resends"
+  snapshot_tables "${legacy_tables[@]}" > "$stack/legacy-after-resends"
+  cmp "$stack/before-delivery-simulation" "$stack/legacy-after-resends"
+  echo 'PASS: resend migration and authorizations preserve ordinary claim and attempt history and Project 1 data'
 fi
 check_scheduler
