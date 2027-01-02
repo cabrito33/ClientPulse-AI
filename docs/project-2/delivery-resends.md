@@ -14,6 +14,10 @@
 
 `record_report_resend_observation` verifies the agency, client, resend and provider profile, then appends one outcome. Exact observation replays are idempotent and conflicting outcomes are rejected. Both tables enable RLS and deny direct access to browser and service roles. Only the two public RPCs allow service execution. The original claim, attempt log and approval history stay intact.
 
+The [isolated resend handler](../../supabase/functions/_shared/report-delivery.ts) uses the same verified Auth and tenant lookup as manual delivery. It accepts a POST with `clientId`, `claimId`, `requestId`, `reason` and `confirmation`. The latter contains `confirmed: true`, `approvalId`, `revisionId`, `recipientBinding` and `renderDigest`. The [runtime](../../supabase/functions/_shared/report-resend.ts) checks the fresh lease, exact payload and digest before calling the simulator and validates the simulator's outcome using its existing ledger. Outcome responses contain the resend ID and bounded status. Provider evidence, the reason and the recipient remain in the private records. The factory runs in the disposable harness.
+
 ## Reproduction
 
 Run `bash supabase/tests/run-tenant-stack-validation.sh clean` on a disposable Linux Docker host with the project's pinned CLI versions. The runner seeds settled and ambiguous ordinary delivery states through the existing fixtures, checks required confirmation and ownership, exercises changed recipient and revision bindings, runs two overlapping authorization transactions, and compares ordinary delivery history and Project 1 data before and after the migration and tests. The SQL fixtures use synthetic report data.
+
+The [handler integration](../../supabase/tests/report_delivery_resend_edge_integration.ts) uses local Auth and PostgREST for two competing requests, stale and renewed approvals, a lost permit acknowledgement, and a timeout after simulated acceptance. The persisted proof ties each simulator contact to the signed-off revision, recipient, exact request bytes and resend key.

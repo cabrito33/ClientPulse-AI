@@ -21,6 +21,7 @@ type Observation = {
 const reply = (value: object, status = 200) => Response.json(value, {
   status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
 });
+export { reply as deliveryReply };
 export const deliveryFailure = (code: string, status: number, claimId?: string) =>
   reply(claimId ? { code, claimId } : { code }, status);
 export const isDeliveryObject = (value: unknown): value is Record<string, unknown> =>
@@ -28,7 +29,7 @@ export const isDeliveryObject = (value: unknown): value is Record<string, unknow
 const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const instant = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
 
-function isFrozenClaim(value: unknown): value is FrozenClaim & Record<string, unknown> {
+export function isFrozenClaim(value: unknown): value is FrozenClaim & Record<string, unknown> {
   return isDeliveryObject(value) && isReportUuid(value.claimId) && isReportUuid(value.revisionId) && isReportUuid(value.approvalId) &&
     value.channel === "email" && typeof value.destination === "string" && value.destination.length > 0 &&
     value.destination.length <= 254 && typeof value.recipientBinding === "string" && /^recipient-v1\.[a-f0-9]{64}$/.test(value.recipientBinding) &&
@@ -52,6 +53,16 @@ const uncertain = (status: unknown) =>
   status === "lease_expired" || status === "unknown" || status === "timeout_after_possible_acceptance";
 const attemptNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 3;
+
+export async function submitSimulatedDelivery(simulator: ReportDeliverySimulator, ticket: DeliveryTicket, body: string, remaining: number): Promise<Observation> {
+  const unknown = { outcome: "unknown" } as const;
+  try {
+    const result = await simulator.submit(ticket, body, AbortSignal.timeout(Math.min(25_000, remaining)));
+    return "evidence" in result ? simulator.verify(ticket, result.evidence) ?? unknown : result;
+  } catch {
+    return unknown;
+  }
+}
 
 async function observe(
   db: Admin, scope: WorkScope, simulator: ReportDeliverySimulator, attemptId: string,
@@ -128,14 +139,7 @@ async function advance(
   const remaining = Date.parse(permit.leaseUntil) - Date.now();
   if (remaining <= 0) return deliveryFailure("reconciliation_required", 409, claimId);
   const ticket: DeliveryTicket = { attemptId: permit.attemptId, providerKey: work.providerKey, requestDigest, leaseUntil: permit.leaseUntil };
-  let observation: Observation = { outcome: "unknown" };
-  try {
-    const result = await simulator.submit(ticket, body, AbortSignal.timeout(Math.min(25_000, remaining)));
-    if ("evidence" in result) observation = simulator.verify(ticket, result.evidence) ?? observation;
-    else observation = result;
-  } catch {
-    // A simulator exception without verified evidence gives no permission to retry.
-  }
+  const observation = await submitSimulatedDelivery(simulator, ticket, body, remaining);
   return await observe(db, scope, simulator, ticket.attemptId, "worker", observation);
 }
 
