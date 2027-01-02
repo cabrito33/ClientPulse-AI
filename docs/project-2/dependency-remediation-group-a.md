@@ -1,10 +1,10 @@
 # Dependency Remediation Report — Group A (DP-25B / CP2-16)
 
-**Status:** Draft for maintainer review (Group A applied; Playwright E2E blocked in this sandbox)
+**Status:** Draft for maintainer review (Group A applied; `npm run check` and 32/32 Playwright E2E tests passed)
 **Issue:** [#110](https://github.com/cabrito33/ClientPulse-AI/issues/110) (`DP-25` / Story `CP2-16`)
 **Origin PR:** [#117](https://github.com/cabrito33/ClientPulse-AI/pull/117) (`chore/cp2-16-dependency-readiness` @ [`26ea93f13d933318568a3b4fd94617ccb2c6a46c`](https://github.com/cabrito33/ClientPulse-AI/commit/26ea93f13d933318568a3b4fd94617ccb2c6a46c))
 **Branch:** `chore/cp2-16-dependency-remediation-a`
-**Date:** 2027-01-01
+**Date:** 2027-01-02
 **Environment:** Linux (Ubuntu 24.04), Node.js `v22.23.5`, npm `12.2.2`
 
 ---
@@ -18,7 +18,7 @@ This phase applies **exclusively Group A** from [dependency-readiness.md](depend
 - **All Group A target advisories resolved:** `next` (3 direct advisories, including Edge middleware cookie exposure), `sharp` (3 high), `es-toolkit` (1 high), `semver` (2 moderate on `7.x` and `6.x`), `cross-spawn` (1 critical + 2 high), and `js-yaml` (1 high).
 - **Clean install (`npm ci`):** passed (exit `0`). The previously reported `sharp@0.34.5` blocked install-script warning is gone; only `unrs-resolver@1.12.2` remains.
 - **Full automated check (`npm run check`):** passed (exit `0`), covering `eslint`, `tsc --noEmit`, `check:use-server`, all 20 `npm run test` sub-suites, and `next build` (`Next.js 15.5.31`).
-- **Playwright desktop/mobile E2E (`npm run test:e2e`):** **blocked / not executed** because no browser binaries are installed (`~/.cache/ms-playwright` is absent in this sandbox). **Full E2E validation is not claimed.**
+- **Playwright desktop/mobile E2E (`npm run test:e2e`):** **32 passed / 0 failed** (16 `desktop` + 16 `mobile`, `1.6m`, exit `0`) using local fixtures (`tests/fixtures/server.mjs` and `tests/fixtures/run-next.mjs`) with no real secrets.
 
 ---
 
@@ -86,11 +86,40 @@ Only two direct declarations were bumped (both patch updates within `^15.5.x`; a
 | `npm audit --omit=dev` | `1` | 2 vulnerabilities (1 moderate, 1 high, 0 critical) — down from 5 (`postcss@8.4.31` + cascading `next`). |
 | `npm run check` | `0` | Passed end-to-end: `lint`, `tsc --noEmit`, `check:use-server`, all 20 `npm run test` scripts (including `test:generation` 38/38, `test:skill` 30/30, `test:docs` 540 links/anchors verified), and `next build` (`Next.js 15.5.31`, compiled in 13.2s, 13 routes, `ƒ Middleware` 94.5 kB). |
 | `npm run test:e2e -- --list` | `0` | Listed 32 Playwright tests (16 `desktop` + 16 `mobile` across `app.spec.ts` and `report-review.spec.ts`). |
-| `npm run test:e2e` | **Blocked** | **Not executed.** `~/.cache/ms-playwright` does not exist in this environment (no browser binaries installed). Must be run on CI or a workstation with Playwright browsers before merging or claiming full E2E validation. |
+| `npx playwright install chromium` | `0` | Official browser install succeeded (exit `0`). |
+| `npm run test:e2e` | `0` | **32 passed / 0 failed (1.6m)** — all 16 `desktop` (`1440x1000`) and 16 `mobile` (`390x844`, touch) specs passed against local fixtures (`tests/fixtures/server.mjs` and `tests/fixtures/run-next.mjs`) with no real secrets. Repeated `npm audit` and `npm audit --omit=dev` confirmed unchanged counts (8 total / 2 prod). |
 
 ---
 
-## 5. Scope & Safety Confirmation
+## 5. Residual `postcss@8.4.31` Evaluation & Resolution Proposal
+
+### 5.1 Actual Exposure in This Repository
+
+The remaining production-tree audit findings are `postcss@8.4.31` (nested under `next@15.5.31`) and the cascading `next` advisory:
+- `GHSA-qx2v-qp2m-jg93` (moderate): XSS via unescaped `</style>` in CSS stringify output (`<8.5.10`).
+- `GHSA-6g55-p6wh-862q` (high): arbitrary file read/info disclosure via attacker-controlled `sourceMappingURL` in CSS comments (`<=8.5.11`).
+- `GHSA-fxqj-rqcc-2cmp` (moderate): incomplete fix of `GHSA-6g55-p6wh-862q` when `from` is unset (`<=8.5.22`).
+- `GHSA-r28c-9q8g-f849` (high): path traversal in previous source map auto-loading (`<=8.5.17`).
+
+**Practical exposure assessment:** **Low in current architecture.** ClientPulse AI does **not** compile untrusted user-supplied CSS at runtime, does not accept user-supplied `sourceMappingURL` comments, and only invokes PostCSS during trusted build-time asset compilation. `@tailwindcss/postcss@4.3.3` already resolves `postcss@8.5.31` (patched).
+
+### 5.2 Comparison of Resolution Options
+
+| Option | Eliminates `postcss` Audit? | Compatibility / Risk | Scope / Approval Needed |
+| --- | --- | --- | --- |
+| **1. Compatible patch inside Next.js 15.x** | **No** (`next@15.5.31` pins exact `"postcss": "8.4.31"`) | Zero breaking risk; already applied in Group A. | Already complete in this PR. |
+| **2. Targeted `overrides` forcing `postcss` to `8.5.31` under `next`** | **Yes** (would clear `postcss` and cascading `next` findings if npm resolves cleanly) | **Low-to-medium compatibility risk.** Bypasses Next.js's exact pinned version; requires verifying CSS output, Tailwind v4 compilation, source maps, `npm run check`, and `npm run test:e2e`. Must be re-evaluated on every Next.js patch. | **Interim option.** Not authorized or applied in this phase; requires explicit maintainer approval before adding to `package.json`. |
+| **3. Upgrade to Next.js 16 (`16.5.3`)** | **Yes** (`next@16.5.3` pins patched `"postcss": "8.5.23"`) | **High effort / breaking major risk.** Requires full Next.js 16 migration review (middleware/config/app router deprecations), aligning `eslint-config-next@16.5.3`, and full regression testing (`npm run check` + Playwright desktop/mobile). | **Long-term option.** Must be a separately estimated and approved PR (**Group C**). |
+
+### 5.3 Technical Recommendation
+
+1. **Keep Group A (PR #119) scoped as-is:** `npm run check` and all **32/32 Playwright desktop/mobile E2E tests** pass on `next@15.5.31` with zero critical vulnerabilities remaining.
+2. **Short-term recommendation for `postcss`:** Approve a **separate, isolated PR** to test Option 2 (a scoped `overrides` entry for `next.postcss: "8.5.31"`) **only if** zero production audit findings are required before a Next.js 16 migration. Otherwise, document risk acceptance for build-time-only `postcss@8.4.31` until the Next.js 16 migration is scheduled.
+3. **Long-term recommendation:** Plan **Option 3 (Next.js 16.5.3)** as a dedicated, separately estimated migration PR (**Group C**) and **Group B** (`@typescript-eslint/*` `8.79.0` for dev-only `minimatch`) as a separate lint-tooling PR.
+
+---
+
+## 6. Scope & Safety Confirmation
 
 - No Next.js 16 upgrade performed.
 - No Group B (`@typescript-eslint/*` / `minimatch`) or Group C (`postcss` override, major bumps) changes performed.
